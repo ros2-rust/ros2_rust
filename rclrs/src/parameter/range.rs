@@ -295,37 +295,45 @@ impl<T: ParameterVariant + PartialOrd> From<RangeFull> for ParameterRange<T> {
 // keep the end out, because values that are close to a bound are accepted. Any bound further down
 // would refuse valid values and look odd in the descriptor.
 
-impl From<Range<i64>> for ParameterRange<i64> {
-    fn from(range: Range<i64>) -> Self {
-        Self::excluding_end(Some(range.start), range.end)
-    }
-}
-
-impl From<RangeTo<i64>> for ParameterRange<i64> {
-    fn from(range: RangeTo<i64>) -> Self {
-        Self::excluding_end(None, range.end)
-    }
-}
-
-impl ParameterRange<i64> {
-    /// The range up to the last integer before `end`.
-    fn excluding_end(lower: Option<i64>, end: i64) -> Self {
-        match end.checked_sub(1) {
-            Some(upper) => Self {
-                lower,
-                upper: Some(upper),
-                step: None,
-            },
-            // There is no integer below `end`, so the range is empty. A conversion cannot fail, so
-            // this returns bounds in the wrong order, which the declaration refuses.
-            None => Self {
-                lower: Some(i64::MAX),
-                upper: Some(i64::MIN),
-                step: None,
-            },
+/// Implements the conversion from ranges that exclude their end, for integer types.
+macro_rules! integer_ranges_without_end {
+    ($($t:ty),*) => { $(
+        impl From<Range<$t>> for ParameterRange<$t> {
+            fn from(range: Range<$t>) -> Self {
+                Self::excluding_end(Some(range.start), range.end)
+            }
         }
-    }
+
+        impl From<RangeTo<$t>> for ParameterRange<$t> {
+            fn from(range: RangeTo<$t>) -> Self {
+                Self::excluding_end(None, range.end)
+            }
+        }
+
+        impl ParameterRange<$t> {
+            /// The range up to the last integer before `end`.
+            fn excluding_end(lower: Option<$t>, end: $t) -> Self {
+                match end.checked_sub(1) {
+                    Some(upper) => Self {
+                        lower,
+                        upper: Some(upper),
+                        step: None,
+                    },
+                    // There is no integer below `end`, so the range is empty. A conversion cannot
+                    // fail, so this returns bounds in the wrong order, which the declaration
+                    // refuses.
+                    None => Self {
+                        lower: Some(<$t>::MAX),
+                        upper: Some(<$t>::MIN),
+                        step: None,
+                    },
+                }
+            }
+        }
+    )* };
 }
+
+integer_ranges_without_end!(i64, i8, i16, i32, u8, u16, u32);
 
 #[cfg(test)]
 mod tests {
