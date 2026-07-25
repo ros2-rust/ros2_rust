@@ -213,7 +213,8 @@ fn choice<'a>(data: &'a DataEnum, attrs: &TypeAttrs, errors: &mut Errors) -> Opt
             errors.at(
                 &variant.fields,
                 "a variant with data cannot be stored as a single parameter, because only its \
-                 name is stored",
+                 name is stored. If each variant is a group of parameters, derive `ParameterSet` \
+                 instead",
             );
         }
     }

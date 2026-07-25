@@ -9,25 +9,33 @@ use syn::{meta::ParseNestedMeta, spanned::Spanned, Attribute, Expr, ExprRange, I
 use crate::{
     errors::Errors,
     options::{flag, path_name, set, value},
+    variant_names::RenameAll,
 };
 
-/// The options of the whole struct, from `#[parameters(...)]`.
+/// The options of the whole set, from `#[parameters(...)]`.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The namespace of the parameters when this set is declared on a node. `None` means that they
     /// have none.
     pub namespace: Option<LitStr>,
 
-    /// A value of the struct itself that supplies the default of each field. See
+    /// A value of the type itself that supplies the default of each field. See
     /// [`default_value`](super::codegen::default_value) for which default wins.
     pub default: Option<Expr>,
 
     /// The name of the generated struct with the parameter handles.
     pub handles: Option<Ident>,
+
+    /// The name of the parameter that says which variant is used. This is only for an enum.
+    pub tag: Option<LitStr>,
+
+    /// How to write the names of the variants, and the place of this option for an error message.
+    /// This is only for an enum.
+    pub rename_all: Option<(Span, RenameAll)>,
 }
 
 impl SetAttrs {
-    /// Reads all `#[parameters(...)]` attributes of the struct.
+    /// Reads all `#[parameters(...)]` attributes of the type.
     pub fn parse(attrs: &[Attribute], errors: &mut Errors) -> Self {
         let mut parsed = Self::default();
 
@@ -46,9 +54,14 @@ impl SetAttrs {
             "namespace" => set(&mut self.namespace, meta, value(meta)?),
             "default" => set(&mut self.default, meta, value(meta)?),
             "handles" => set(&mut self.handles, meta, value(meta)?),
+            "tag" => set(&mut self.tag, meta, parameter_name(meta)?),
+            "rename_all" => {
+                let convention = RenameAll::parse(&value(meta)?)?;
+                set(&mut self.rename_all, meta, (meta.path.span(), convention))
+            }
             _ => Err(meta.error(format!(
                 "unknown `parameters` option `{name}`, expected one of `namespace`, `default`, \
-                 `handles`"
+                 `handles`, `tag`, `rename_all`"
             ))),
         }
     }
@@ -150,7 +163,7 @@ impl FieldAttrs {
             "validate" => set(&mut self.validate, meta, value(meta)?),
             "on_change" => set(&mut self.on_change, meta, value(meta)?),
             "discriminate" => set(&mut self.discriminate, meta, value(meta)?),
-            "rename" => set(&mut self.rename, meta, value(meta)?),
+            "rename" => set(&mut self.rename, meta, parameter_name(meta)?),
             "convert" => set(&mut self.convert, meta, value(meta)?),
 
             // Options without a value
@@ -228,6 +241,20 @@ impl FieldAttrs {
     }
 }
 
+/// Reads the name of a parameter, which cannot be empty.
+fn parameter_name(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
+    let name: LitStr = value(meta)?;
+
+    if name.value().is_empty() {
+        return Err(syn::Error::new(
+            name.span(),
+            "the name of a parameter cannot be empty",
+        ));
+    }
+
+    Ok(name)
+}
+
 /// Checks that the value of `range` is written as a Rust range.
 fn range(value: Expr) -> syn::Result<ExprRange> {
     match value {
@@ -243,7 +270,7 @@ fn range(value: Expr) -> syn::Result<ExprRange> {
 
 /// The text of a doc comment. The compiler passes each of its lines as a `#[doc = "..."]`
 /// attribute, which includes the space after the slashes.
-fn doc_comment(attrs: &[Attribute]) -> Option<String> {
+pub(super) fn doc_comment(attrs: &[Attribute]) -> Option<String> {
     let mut lines = Vec::new();
 
     for attr in attrs.iter().filter(|it| it.path().is_ident("doc")) {
