@@ -24,13 +24,12 @@
 
 mod attrs;
 mod codegen;
-mod errors;
-mod known_types;
+pub(crate) mod known_types;
 
 use syn::{ext::IdentExt, punctuated::Punctuated, Data, DeriveInput, Fields, Ident, Token};
 
+use crate::errors::Errors;
 use attrs::{FieldAttrs, SetAttrs};
-use errors::Errors;
 use known_types::{option_inner, TypeShape};
 
 /// Writes the code for a struct with `#[derive(ParameterSet)]`, or reports what is wrong with it.
