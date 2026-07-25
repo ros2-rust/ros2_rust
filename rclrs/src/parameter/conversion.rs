@@ -80,6 +80,10 @@ pub struct ParameterConversion<T, W = FromVariant> {
     /// The range that applies unless the declaration gives another.
     ranges: ParameterRanges,
 
+    /// Says in words which values are valid, unless the declaration has a text of its own. It is
+    /// only shown to the user and not enforced.
+    constraints: Option<Arc<str>>,
+
     /// Only names the stored type for the compiler, there is no such value in here.
     stored: PhantomData<fn() -> W>,
 }
@@ -93,6 +97,7 @@ impl<T, W> Clone for ParameterConversion<T, W> {
             to_value: Arc::clone(&self.to_value),
             from_value: Arc::clone(&self.from_value),
             ranges: self.ranges.clone(),
+            constraints: self.constraints.clone(),
             stored: PhantomData,
         }
     }
@@ -165,12 +170,42 @@ impl<T: 'static, W: StoredType> ParameterConversion<T, W> {
                 from(stored).map_err(|err| err.to_string())
             }),
             ranges: Default::default(),
+            constraints: None,
             stored: PhantomData,
         }
     }
 }
 
 impl<T: 'static, W> ParameterConversion<T, W> {
+    /// Describes in words which values are valid, for rules that a range cannot express.
+    ///
+    /// The text becomes the `additional_constraints` in the descriptor of every parameter that is
+    /// declared with this conversion, which `ros2 param describe` shows. A declaration can replace
+    /// it with [`ParameterBuilder::constraints`].
+    ///
+    /// The text is only shown, so the conversion itself has to refuse an invalid value:
+    ///
+    /// ```
+    /// # use rclrs::*;
+    /// # use std::{net::Ipv4Addr, sync::Arc};
+    /// let address = ParameterConversion::string(
+    ///     |address: &Ipv4Addr| address.to_string().into(),
+    ///     |stored: Arc<str>| stored.parse::<Ipv4Addr>(),
+    /// )
+    /// .with_constraints("an IPv4 address, such as 192.168.0.1");
+    /// ```
+    ///
+    /// [`ParameterBuilder::constraints`]: super::ParameterBuilder::constraints
+    pub fn with_constraints(mut self, constraints: impl Into<Arc<str>>) -> Self {
+        self.constraints = Some(constraints.into());
+        self
+    }
+
+    /// The text that describes which values are valid, if there is one.
+    pub fn constraints(&self) -> Option<&str> {
+        self.constraints.as_deref()
+    }
+
     /// The ROS 2 type that the Rust type `T` is stored as.
     pub fn kind(&self) -> ParameterKind {
         self.kind
@@ -216,6 +251,7 @@ impl<T: 'static, W> ParameterConversion<T, W> {
             to_value: self.to_value,
             from_value: self.from_value,
             ranges: self.ranges,
+            constraints: self.constraints,
             stored: PhantomData,
         }
     }
@@ -224,15 +260,16 @@ impl<T: 'static, W> ParameterConversion<T, W> {
 impl<T: ParameterVariant> ParameterConversion<T> {
     /// The conversion a [`ParameterVariant`] describes for itself.
     ///
-    /// Assembled from the type's kind, its default range and its own `Into` and `TryFrom`, so the
-    /// trait states those once and there is no second way to say the same thing. Every parameter
-    /// declared by naming its type alone uses this.
+    /// Assembled from the type's kind, its default range, its constraints and its own `Into` and
+    /// `TryFrom`, so the trait states those once and there is no second way to say the same thing.
+    /// Every parameter declared by naming its type alone uses this.
     pub fn of_variant() -> Self {
         Self {
             kind: T::kind(),
             to_value: Arc::new(|value: &T| value.clone().into()),
             from_value: Arc::new(|value| T::try_from(value).map_err(|err| err.to_string())),
             ranges: T::Range::default().into(),
+            constraints: T::type_constraints(),
             stored: PhantomData,
         }
     }
