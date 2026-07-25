@@ -21,7 +21,7 @@ use crate::{
     call_string_getter_with_rcl_node, rcl_bindings::*, Node, RclrsError, ENTITY_LIFECYCLE_MUTEX,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::Debug,
     marker::PhantomData,
     sync::{Arc, Mutex, Weak},
@@ -1047,6 +1047,10 @@ pub enum DeclarationError {
     /// The initial value was rejected, either by the custom validation callback or because it
     /// would not convert back once stored.
     InitialValueRejected(String),
+    /// The default value of a map in a [`ParameterSet`] has an entry with this
+    /// key, which is empty or has a dot in it. The key is a part of the names of the parameters,
+    /// and ROS 2 separates those parts with dots.
+    InvalidMapKey(String),
 }
 
 impl std::fmt::Display for DeclarationError {
@@ -1067,6 +1071,7 @@ impl std::fmt::Display for DeclarationError {
             DeclarationError::InitialValueOutOfRange => write!(f, "the initial value that was selected is out of range"),
             DeclarationError::InvalidRange => write!(f, "an invalid range was provided to a parameter declaration (i.e. lower bound > higher bound, a bound that is NaN, or a step that is not positive or has no lower bound to start from)"),
             DeclarationError::InitialValueRejected(reason) => write!(f, "the initial value was rejected: {reason}"),
+            DeclarationError::InvalidMapKey(key) => write!(f, "the default value has an entry with the key '{key}', but a key cannot be empty or contain a dot"),
         }
     }
 }
@@ -1174,6 +1179,28 @@ impl ParameterInterface {
             override_map,
             services: Mutex::new(None),
         })
+    }
+
+    /// Finds the names that come right after `prefix` in the names of the overrides, which are the
+    /// values from the command line and the parameter files.
+    ///
+    /// With values for `sensors.front.rate` and `sensors.rear.rate`, the names below `sensors` are
+    /// `front` and `rear`. A map in a parameter set uses this to find its entries. ROS 2 itself has
+    /// no groups of parameters, only names with dots in them.
+    pub(crate) fn override_names_below(&self, prefix: &str) -> BTreeSet<String> {
+        let prefix = format!("{prefix}.");
+
+        // The names are sorted, so the ones that start with the prefix are next to each other
+        self.override_map
+            .range(prefix.clone()..)
+            .map_while(|(name, _)| name.strip_prefix(&prefix))
+            .filter_map(|rest| {
+                // Without another dot this is a parameter, and not a group of them
+                let (name, _) = rest.split_once('.')?;
+                Some(name.to_string())
+            })
+            .filter(|name| !name.is_empty())
+            .collect()
     }
 
     /// Starts the declaration of a parameter. The builder starts with the range that the type itself

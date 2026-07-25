@@ -52,6 +52,15 @@ mod variant_names;
 /// handles of each variant. That enum is called `SensorConfigVariantParams` for an enum
 /// `SensorConfig`, or `MyHandlesVariant` with `handles = MyHandles`.
 ///
+/// # Maps
+///
+/// A `BTreeMap<String, T>` or `HashMap<String, T>`, where `T` is another parameter set, declares
+/// that set once for each name that the parameter file has under the field. The documentation of
+/// `rclrs::ParameterSet` has an example.
+///
+/// The only options for such a field are `default`, `rename` and `skip`. An entry in the default
+/// value is declared even if the parameter file does not have it.
+///
 /// # Field attributes
 ///
 /// These describe the parameter:

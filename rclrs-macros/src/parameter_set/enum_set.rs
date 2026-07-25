@@ -141,6 +141,11 @@ fn nested_set<'a>(field: &'a syn::Field, errors: &mut Errors) -> Field<'a> {
             "a single value in a variant has no name for its parameter. Use a variant with named \
              fields instead",
         ),
+        TypeShape::Map => errors.at(
+            &field.ty,
+            "a map in a variant has no name to put in front of its entries. Use a variant with a \
+             named field instead",
+        ),
         // The compiler finds out whether this is a parameter set
         TypeShape::Unrecognised => {}
     }

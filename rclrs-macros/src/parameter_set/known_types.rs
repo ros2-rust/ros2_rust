@@ -31,6 +31,9 @@ pub(crate) enum TypeShape {
     /// A list of values. ROS 2 has no ranges for those.
     Array,
 
+    /// A map, which declares a nested set for each of its entries. ROS 2 has no such type.
+    Map,
+
     /// Not recognised. It may be a nested set, a parameter type of the user, a type alias, or
     /// something that cannot be a parameter. The compiler finds out.
     Unrecognised,
@@ -54,7 +57,14 @@ impl TypeShape {
             );
         }
 
-        Self::of_value(inner)
+        match Self::of_value(inner) {
+            Self::Map => Self::Rejected(
+                "a map cannot be optional, because ROS 2 only knows the parameters of its \
+                 entries. Remove the `Option`, since a map without entries is already empty"
+                    .to_string(),
+            ),
+            shape => shape,
+        }
     }
 
     /// The same for a type that is not an `Option`.
@@ -69,6 +79,10 @@ impl TypeShape {
             return Self::Rejected(format!(
                 "a parameter field owns its value, so it cannot be a reference{suggestion}"
             ));
+        }
+
+        if let Some((key, value)) = map_arguments(ty) {
+            return Self::of_map(key, value);
         }
 
         let Some(key) = type_key(ty) else {
@@ -90,6 +104,33 @@ impl TypeShape {
         }
     }
 
+    /// The same for a map with these types.
+    ///
+    /// Only what is certainly wrong is rejected. A type that is not recognised can be an alias of
+    /// `String`, or a parameter set.
+    fn of_map(key: &Type, value: &Type) -> Self {
+        let is_string = type_key(key).is_some_and(|key| key == "String");
+
+        if !is_string && !matches!(Self::of(key), Self::Unrecognised) {
+            return Self::Rejected(
+                "the keys of a map have to be `String`, because they are the names of its entries \
+                 in the parameter file"
+                    .to_string(),
+            );
+        }
+
+        // `Self::of` looks through an `Option`, which cannot be a value either
+        if option_inner(value).is_some() || !matches!(Self::of(value), Self::Unrecognised) {
+            return Self::Rejected(
+                "ROS 2 has no map parameter type. A map declares a parameter set for each of its \
+                 entries, so its values have to be a type with `#[derive(ParameterSet)]`"
+                    .to_string(),
+            );
+        }
+
+        Self::Map
+    }
+
     /// Says why a field of this type cannot have a range, or `None` if it can.
     ///
     /// A type that is not recognised gets the benefit of the doubt. If it has no range, the
@@ -102,6 +143,10 @@ impl TypeShape {
             Self::Array => Some(
                 "a ROS 2 range constrains a single value, so it cannot be given for an array. The \
                  elements are still checked against the limits of their own type",
+            ),
+            Self::Map => Some(
+                "a map is not a single value, so it cannot have a range. Put the range on a field \
+                 of the parameter set in the map",
             ),
             Self::Number | Self::Unrecognised | Self::Rejected(_) => None,
         }
@@ -125,6 +170,26 @@ pub(crate) fn option_inner(ty: &Type) -> Option<&Type> {
         GenericArgument::Type(inner) => Some(inner),
         _ => None,
     }
+}
+
+/// The types of the keys and the values of a `HashMap` or a `BTreeMap`. The hasher of a `HashMap`
+/// does not matter for a parameter, so it is left out.
+pub(crate) fn map_arguments(ty: &Type) -> Option<(&Type, &Type)> {
+    let segment = std_segment(ty)?;
+    if segment.ident != "HashMap" && segment.ident != "BTreeMap" {
+        return None;
+    }
+
+    let PathArguments::AngleBracketed(args) = &segment.arguments else {
+        return None;
+    };
+
+    let mut types = args.args.iter().filter_map(|arg| match arg {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+
+    Some((types.next()?, types.next()?))
 }
 
 /// The last part of the path of a type, if this can be a type from the standard library.
@@ -212,12 +277,6 @@ fn rejection(key: &str) -> Option<String> {
                 .map(|item| format!("`{item}`"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        ));
-    }
-
-    if key.starts_with("HashMap<") || key.starts_with("BTreeMap<") {
-        return Some(format!(
-            "`{key}` cannot be a ROS 2 parameter: ROS 2 has no map parameter type"
         ));
     }
 

@@ -14,7 +14,12 @@
 //! The derive writes its code in the crate of the user, so everything it uses has to be public.
 //! What is not meant to be used by hand is hidden from the documentation.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::BuildHasher,
+    path::PathBuf,
+    sync::Arc,
+};
 
 use crate::{
     AvailableValues, DeclarationError, NodeState, OptionalParameter, ParameterBuilder,
@@ -28,8 +33,8 @@ use crate::{
 /// parameter set. In ROS 2 the names of its parameters then start with the name of the field and a
 /// dot. That gives the struct the same shape as the YAML file that configures the node.
 ///
-/// An enum is for a choice between several groups, see
-/// [below](#a-choice-between-groups).
+/// An enum is for a choice between several groups, see [below](#a-choice-between-groups). A map is
+/// for groups whose names are chosen in the parameter file, see [below](#a-group-for-each-name).
 ///
 /// There are three ways to declare a set:
 ///
@@ -139,6 +144,71 @@ use crate::{
 /// The type is read-only, since it decides which parameters there are. Choosing another variant
 /// means restarting the node. If the parameter file sets parameters of another variant, they are
 /// ignored.
+///
+/// # A group for each name
+///
+/// Some nodes manage several of the same thing, such as the sensors of a robot. How many there are
+/// and what they are called is up to the person who configures the node. That is a map from a name
+/// to another parameter set:
+///
+/// ```
+/// use rclrs::*;
+/// use std::collections::BTreeMap;
+///
+/// #[derive(ParameterSet, Debug)]
+/// struct SensorHub {
+///     /// The sensors, by name.
+///     sensors: BTreeMap<String, SensorConfig>,
+/// }
+///
+/// #[derive(ParameterSet, Debug)]
+/// struct SensorConfig {
+///     /// Measurements per second.
+///     #[param(default = 30)]
+///     rate: i64,
+/// }
+///
+/// let executor = Context::default().create_basic_executor();
+///
+/// // The same as a parameter file with a value for sensors.front.rate
+/// let arguments = ["--ros-args", "-p", "sensors.front.rate:=20"];
+/// let node = executor.create_node("sensor_hub".arguments(arguments))?;
+///
+/// let config: SensorHub = node.load_parameters()?;
+/// assert_eq!(config.sensors["front"].rate, 20);
+/// # Ok::<(), RclrsError>(())
+/// ```
+///
+/// This parameter file gives the map two entries, `front` and `rear`:
+///
+/// ```yaml
+/// sensor_hub:
+///   ros__parameters:
+///     sensors:
+///       front:
+///         rate: 20
+///       rear:
+///         rate: 10
+/// ```
+///
+/// The type can be a [`BTreeMap`] or a [`HashMap`], with a [`String`] as the key. The entries are
+/// found when the set is declared. After that, none are added or removed:
+///
+/// * An entry exists if the parameter file or the command line has a value for at least one
+///   parameter below its name. A value that was set by name before the declaration does not count.
+///   Do not write an empty `front: {}`. The YAML parser of ROS 2 does not support an empty group,
+///   so creating the node can fail, or the parameters after it can get wrong names.
+/// * The entries of the default value also exist. The parameter file can change their values and
+///   add other entries, but it cannot remove them. The default can come from any of the places in
+///   [`declare`](Self::declare), and the first one that exists supplies all of these entries.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a parameter set",
+    label = "not a parameter set",
+    note = "a parameter set is a group of parameters. Add `#[derive(ParameterSet)]` to a struct or \
+            an enum to make it one",
+    note = "the values of a map have to be parameter sets too, because each entry is a group of \
+            parameters"
+)]
 pub trait ParameterSet: Sized {
     /// The type with the parameter handles. For a struct it has the same fields. For an enum it has
     /// a field `variant`, which is an enum with the same variants.
@@ -226,6 +296,7 @@ impl std::error::Error for ParameterSetError {
 /// * A type with [`ParameterVariant`], such as `f64`, is a parameter that always has a value.
 /// * An `Option` of such a type is a parameter that can be without a value.
 /// * Another parameter set is a group of parameters. The derive macro implements this trait for it.
+/// * A map from a `String` to a parameter set is a group of parameters for each entry.
 ///
 /// `M` is [`Writable`], or [`ReadOnly`] for a field with `#[param(read_only)]`. Only single
 /// parameters implement it for `ReadOnly`.
@@ -239,6 +310,8 @@ impl std::error::Error for ParameterSetError {
             `i64`, which cannot hold their largest values",
     note = "if `{Self}` is a group of parameters, add `#[derive(ParameterSet)]` to it. A group \
             cannot be `read_only`, but its fields can",
+    note = "a map can only be a `BTreeMap` or a `HashMap` from a `String` to a type with \
+            `#[derive(ParameterSet)]`",
     note = "if `{Self}` is a single value, add `#[derive(ParameterVariant)]` to it. If the type is \
             from another crate, give the field a `#[param(convert = ...)]`"
 )]
@@ -570,6 +643,97 @@ impl<T: ParameterVariant> DeclareField<Writable> for Option<T> {
 
 impl<T: ParameterVariant> DeclareSingle<Writable> for Option<T> {}
 
+// A map declares its values as nested sets, with the keys as their names.
+//
+// It does not implement `DeclareFlattened`. Without the name of the field in front, every group of
+// parameters of the node would look like an entry.
+impl<S: ParameterSet> DeclareField<Writable> for BTreeMap<String, S> {
+    type Value = Self;
+    type Handle = BTreeMap<String, S::Handles>;
+    type Range = ();
+
+    fn declare(
+        node: &NodeState,
+        name: &str,
+        spec: FieldSpec<Self::Value, Self::Range>,
+    ) -> Result<Self::Handle, ParameterSetError> {
+        declare_entries(node, name, spec.default.unwrap_or_default())
+    }
+
+    fn snapshot(handle: &Self::Handle) -> Self {
+        handle
+            .iter()
+            .map(|(key, handles)| (key.clone(), handles.snapshot()))
+            .collect()
+    }
+
+    fn into_default(self) -> Option<Self::Value> {
+        Some(self)
+    }
+}
+
+// The same for a `HashMap`, with any hasher that can be created without arguments
+impl<S: ParameterSet, H: BuildHasher + Default> DeclareField<Writable> for HashMap<String, S, H> {
+    type Value = Self;
+    type Handle = HashMap<String, S::Handles, H>;
+    type Range = ();
+
+    fn declare(
+        node: &NodeState,
+        name: &str,
+        spec: FieldSpec<Self::Value, Self::Range>,
+    ) -> Result<Self::Handle, ParameterSetError> {
+        let defaults = spec.default.into_iter().flatten().collect();
+        let handles = declare_entries(node, name, defaults)?;
+
+        Ok(handles.into_iter().collect())
+    }
+
+    fn snapshot(handle: &Self::Handle) -> Self {
+        handle
+            .iter()
+            .map(|(key, handles)| (key.clone(), handles.snapshot()))
+            .collect()
+    }
+
+    fn into_default(self) -> Option<Self::Value> {
+        Some(self)
+    }
+}
+
+/// Declares a parameter set for each entry of the map `name`, such as `sensors.front` and
+/// `sensors.rear` for a map called `sensors`.
+///
+/// The entries are the ones in `defaults` and the ones that the command line and the parameter
+/// files have values for. They are declared in the order of their names, so that the same mistake
+/// always gives the same error.
+fn declare_entries<S: ParameterSet>(
+    node: &NodeState,
+    name: &str,
+    mut defaults: BTreeMap<String, S>,
+) -> Result<BTreeMap<String, S::Handles>, ParameterSetError> {
+    // With a key such as `a.b`, a value for one of its parameters would look like an entry `a`
+    if let Some(key) = defaults
+        .keys()
+        .find(|key| key.is_empty() || key.contains('.'))
+    {
+        let error = DeclarationError::InvalidMapKey(key.clone());
+        return Err(ParameterSetError::new(name, error));
+    }
+
+    let mut keys = node.parameter_interface().override_names_below(name);
+    keys.extend(defaults.keys().cloned());
+
+    keys.into_iter()
+        .map(|key| {
+            let default = defaults.remove(&key);
+            let handles = S::declare(node, &join_parameter_name(name, &key), default)?;
+
+            Ok((key, handles))
+        })
+        .collect()
+}
+
 /// Allows a type that implements [`ParameterVariant`] to be a field of a [`ParameterSet`].
 ///
 /// The types that rclrs supports itself already have this, and so does a type with
@@ -706,3 +870,7 @@ mod tests;
 #[cfg(test)]
 #[path = "enum_set_tests.rs"]
 mod enum_tests;
+
+#[cfg(test)]
+#[path = "map_tests.rs"]
+mod map_tests;

@@ -548,7 +548,8 @@ fn boxed_callback(callback: Option<&Expr>) -> TokenStream {
 /// Where a value for the whole set comes from.
 #[derive(Clone, Copy)]
 enum DefaultSource {
-    /// Given to this one use of the set, for example by the `default` of a parent's field.
+    /// Given to this one use of the set, for example by the `default` of a parent's field or by an
+    /// entry of a map.
     Supplied,
 
     /// The `#[parameters(default = ...)]` of the set.

@@ -15,7 +15,11 @@ mod codegen;
 
 use syn::{Data, DataEnum, DeriveInput, Fields, Ident, Member};
 
-use crate::{errors::Errors, parameter_set::known_types::TypeShape, variant_names::variant_names};
+use crate::{
+    errors::Errors,
+    parameter_set::known_types::{map_arguments, TypeShape},
+    variant_names::variant_names,
+};
 use attrs::TypeAttrs;
 
 /// How a Rust type is stored as a ROS 2 parameter.
@@ -188,7 +192,12 @@ fn transparent<'a>(fields: &'a Fields, errors: &mut Errors) -> Option<Strategy<'
     };
 
     // The compiler refuses such a type too, but with an error for each place that uses it
-    if let TypeShape::Rejected(message) = TypeShape::of(&field.ty) {
+    if map_arguments(&field.ty).is_some() {
+        errors.at(
+            &field.ty,
+            "a map cannot be stored as a single parameter, because ROS 2 has no map parameter type",
+        );
+    } else if let TypeShape::Rejected(message) = TypeShape::of(&field.ty) {
         errors.at(&field.ty, message);
     }
 
