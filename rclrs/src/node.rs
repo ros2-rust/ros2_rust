@@ -11,6 +11,7 @@ mod node_graph_task;
 use node_graph_task::*;
 
 use std::{
+    any::Any,
     cmp::PartialEq,
     ffi::CStr,
     fmt,
@@ -38,17 +39,18 @@ use crate::{
         DynamicSubscriptionState, MessageTypeName, NodeAsyncDynamicSubscriptionCallback,
         NodeDynamicSubscriptionCallback,
     },
+    parameter::join_parameter_name,
     rcl_bindings::*,
     ActionClient, ActionClientState, ActionGoalReceiver, ActionServer, ActionServerState,
     AnyTimerCallback, Client, ClientOptions, ClientState, Clock, ContextHandle, ExecutorCommands,
     IntoActionClientOptions, IntoActionServerOptions, IntoAsyncServiceCallback,
     IntoAsyncSubscriptionCallback, IntoNodeServiceCallback, IntoNodeSubscriptionCallback,
     IntoNodeTimerOneshotCallback, IntoNodeTimerRepeatingCallback, IntoTimerOptions, LogParams,
-    Logger, MessageInfo, ParameterBuilder, ParameterConversion, ParameterInterface,
-    ParameterVariant, Parameters, Promise, Publisher, PublisherOptions, PublisherState, RclrsError,
-    RequestedGoal, Service, ServiceOptions, ServiceState, Subscription, SubscriptionOptions,
-    SubscriptionState, TerminatedGoal, TimeSource, Timer, TimerState, ToLogParams, Worker,
-    WorkerOptions, WorkerState, ENTITY_LIFECYCLE_MUTEX,
+    Logger, MessageInfo, ParameterBuilder, ParameterConversion, ParameterInterface, ParameterSet,
+    ParameterSetError, ParameterSetHandles, ParameterVariant, Parameters, Promise, Publisher,
+    PublisherOptions, PublisherState, RclrsError, RequestedGoal, Service, ServiceOptions,
+    ServiceState, Subscription, SubscriptionOptions, SubscriptionState, TerminatedGoal, TimeSource,
+    Timer, TimerState, ToLogParams, Worker, WorkerOptions, WorkerState, ENTITY_LIFECYCLE_MUTEX,
 };
 
 /// A processing unit that can communicate with other nodes. See the API of
@@ -105,13 +107,40 @@ pub type Node = Arc<NodeState>;
 ///
 /// [1]: std::sync::Weak
 pub struct NodeState {
+    /// Provides the clock of the node. If the parameter `use_sim_time` is `true`, the clock follows
+    /// the time that a simulator publishes on the `/clock` topic.
     time_source: TimeSource,
+
+    /// The handles of parameters that stay declared for as long as the node exists, from
+    /// [`Self::retain_parameters`] and [`Self::load_parameters`]. Dropping them would undeclare the
+    /// parameters.
+    retained_parameters: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+
+    /// The parameters of the node, the overrides it was started with, and the services that let
+    /// other nodes read and change its parameters.
     parameter: ParameterInterface,
+
+    /// Logs messages under the name of the node.
     logger: Logger,
+
+    /// The services that let other nodes read and change the log levels of this node's process.
+    /// This is `None` unless the node was created with [`IntoNodeOptions::enable_logger_service`].
+    /// ROS 2 Humble does not have these services.
     #[cfg(not(ros_distro = "humble"))]
     logger_service: Mutex<Option<LoggingService>>,
+
+    /// Gives work to the executor that the node runs on, such as the callbacks of its subscriptions
+    /// and services.
     commands: Arc<ExecutorCommands>,
+
+    /// Sends messages to the task that watches the ROS graph, which is the set of all nodes, topics
+    /// and services that are known. [`Self::notify_on_graph_change`] uses this to be told about
+    /// changes. The task ends when the node is dropped.
     graph_change_action: UnboundedSender<NodeGraphAction>,
+
+    /// Owns the `rcl_node_t`, which is the node in rcl, the C library below rclrs. Everything that
+    /// is created on the node, such as a publisher, shares it. The rcl node therefore exists until
+    /// the last of them is dropped.
     handle: Arc<NodeHandle>,
 }
 
@@ -1469,6 +1498,92 @@ impl NodeState {
     #[cfg(test)]
     pub(crate) fn parameter_interface(&self) -> &ParameterInterface {
         &self.parameter
+    }
+
+    /// Declares all parameters of a [`ParameterSet`] and returns their handles.
+    ///
+    /// The handles own the parameters. Dropping them undeclares the parameters, so keep them for as
+    /// long as the parameters are needed. [`Self::retain_parameters`] leaves that to the node.
+    pub fn declare_parameters<T: ParameterSet>(&self) -> Result<T::Handles, ParameterSetError> {
+        self.declare_parameters_with_prefix::<T>("")
+    }
+
+    /// Declares a [`ParameterSet`] like [`Self::declare_parameters`], in the namespace `prefix`.
+    ///
+    /// This allows a node to have the same set more than once. With the prefixes `front` and
+    /// `rear`, the parameter `max_speed` is declared as `front.max_speed` and `rear.max_speed`. If
+    /// the set has a [namespace](ParameterSet::NAMESPACE) of its own, that comes after the prefix.
+    pub fn declare_parameters_with_prefix<T: ParameterSet>(
+        &self,
+        prefix: &str,
+    ) -> Result<T::Handles, ParameterSetError> {
+        T::declare(self, &join_parameter_name(prefix, T::NAMESPACE), None)
+    }
+
+    /// Declares all parameters of a [`ParameterSet`] for as long as the node exists, and returns
+    /// their handles.
+    ///
+    /// The node keeps the parameters declared, also when the returned handles are dropped. The
+    /// handles are in an [`Arc`], so they can be shared with callbacks and timers. Use
+    /// [`snapshot`](ParameterSetHandles::snapshot) to read all current values at once.
+    ///
+    /// The handles are also the place to register `on_change` callbacks. Such a callback belongs to
+    /// the parameter, so it keeps running after the handles are dropped. It replaces the one from
+    /// `#[param(on_change = ...)]`, if there is one.
+    pub fn retain_parameters<T: ParameterSet>(&self) -> Result<Arc<T::Handles>, ParameterSetError>
+    where
+        T::Handles: Send + Sync + 'static,
+    {
+        self.retain_parameters_with_prefix::<T>("")
+    }
+
+    /// Declares a [`ParameterSet`] like [`Self::retain_parameters`], in the namespace `prefix`. See
+    /// [`Self::declare_parameters_with_prefix`] for what that means.
+    pub fn retain_parameters_with_prefix<T: ParameterSet>(
+        &self,
+        prefix: &str,
+    ) -> Result<Arc<T::Handles>, ParameterSetError>
+    where
+        T::Handles: Send + Sync + 'static,
+    {
+        let handles = Arc::new(self.declare_parameters_with_prefix::<T>(prefix)?);
+
+        self.retained_parameters
+            .lock()
+            .unwrap()
+            .push(Arc::clone(&handles) as _);
+
+        Ok(handles)
+    }
+
+    /// Declares all parameters of a [`ParameterSet`] for as long as the node exists, and returns
+    /// their values.
+    ///
+    /// This is the shortest way to read the configuration of a node when it starts. The parameters
+    /// stay declared, so other nodes and `ros2 param` can see them.
+    ///
+    /// The values are a copy and do not change afterwards. Somebody can still change a parameter
+    /// with `ros2 param set`, and that reports success even though this copy keeps the old value.
+    /// Add `#[param(read_only)]` to a field to refuse such a change, or use
+    /// [`Self::retain_parameters`] to follow it.
+    pub fn load_parameters<T: ParameterSet>(&self) -> Result<T, ParameterSetError>
+    where
+        T::Handles: Send + Sync + 'static,
+    {
+        self.load_parameters_with_prefix("")
+    }
+
+    /// Declares a [`ParameterSet`] like [`Self::load_parameters`], in the namespace `prefix`. See
+    /// [`Self::declare_parameters_with_prefix`] for what that means.
+    pub fn load_parameters_with_prefix<T: ParameterSet>(
+        &self,
+        prefix: &str,
+    ) -> Result<T, ParameterSetError>
+    where
+        T::Handles: Send + Sync + 'static,
+    {
+        let handles = self.retain_parameters_with_prefix::<T>(prefix)?;
+        Ok(handles.snapshot())
     }
 
     /// Enables usage of undeclared parameters for this node.

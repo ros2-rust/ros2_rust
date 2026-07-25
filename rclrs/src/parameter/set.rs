@@ -1,0 +1,452 @@
+//! Declaring a group of parameters from a Rust struct.
+//!
+//! A [`ParameterSet`] is a struct whose fields are parameters. This module has the traits behind
+//! it. `#[derive(ParameterSet)]`, from the crate `rclrs-macros`, implements them for a struct of
+//! the user.
+//!
+//! There are always two structs. The user writes the one with plain values, and the derive adds one
+//! with the parameter handles, which implements [`ParameterSetHandles`].
+//!
+//! A macro only sees the text of a type, so it cannot know whether a field is a single parameter or
+//! a nested set. [`DeclareField`] solves that. The derive writes the same code for each field, and
+//! the compiler picks the implementation that belongs to the type.
+//!
+//! The derive writes its code in the crate of the user, so everything it uses has to be public.
+//! What is not meant to be used by hand is hidden from the documentation.
+
+use std::{path::PathBuf, sync::Arc};
+
+use crate::{
+    AvailableValues, DeclarationError, NodeState, OptionalParameter, ParameterBuilder,
+    ParameterValue, ParameterVariant,
+};
+
+/// A struct whose fields describe a group of ROS 2 parameters.
+///
+/// Implement it with `#[derive(ParameterSet)]`. The fields hold plain values, and the names of the
+/// fields are the names of the parameters. A field can also be another parameter set. In ROS 2 the
+/// names of its parameters then start with the name of the field and a dot. That gives the struct
+/// the same shape as the YAML file that configures the node.
+///
+/// There are three ways to declare a set:
+///
+/// * [`load_parameters`] returns the values. This is for a node that reads its configuration once.
+/// * [`retain_parameters`] returns handles, and the node keeps the parameters declared. This is for
+///   a node that also reacts to changes.
+/// * [`declare_parameters`] returns handles that own the parameters. They are undeclared when the
+///   handles are dropped.
+///
+/// The derive macro documents the attributes that configure a field.
+///
+/// [`load_parameters`]: NodeState::load_parameters
+/// [`retain_parameters`]: NodeState::retain_parameters
+/// [`declare_parameters`]: NodeState::declare_parameters
+pub trait ParameterSet: Sized {
+    /// The struct with the parameter handles. It has the same fields as this one.
+    type Handles: ParameterSetHandles<Values = Self>;
+
+    /// The namespace of the parameters when this set is declared on a node.
+    ///
+    /// It is empty unless the struct has `#[parameters(namespace = "...")]`. A nested set does not
+    /// use it, since its parameters are named after the field.
+    const NAMESPACE: &'static str;
+
+    /// Declares all parameters of this set, with `prefix` as their namespace. The methods of the
+    /// node call this.
+    ///
+    /// The default value of a field comes from the first of these that exists:
+    ///
+    /// 1. The `default` that is given here.
+    /// 2. The `#[param(default = ...)]` of the field.
+    /// 3. The `#[parameters(default = ...)]` of the struct.
+    ///
+    /// If one of the declarations fails, the parameters that were already declared are undeclared
+    /// again.
+    fn declare(
+        node: &NodeState,
+        prefix: &str,
+        default: Option<Self>,
+    ) -> Result<Self::Handles, ParameterSetError>;
+}
+
+/// The parameter handles of a [`ParameterSet`], in a struct that the derive macro generates.
+pub trait ParameterSetHandles {
+    /// The struct with the plain values.
+    type Values;
+
+    /// Reads the current value of every parameter.
+    ///
+    /// The parameters are read one after another. If some of them are changed at the same time, the
+    /// result can have a mix of old and new values.
+    fn snapshot(&self) -> Self::Values;
+}
+
+/// Says which parameter of a [`ParameterSet`] could not be declared, and why.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ParameterSetError {
+    /// The full name of the parameter in ROS 2, such as `limits.max_force`.
+    pub name: String,
+
+    /// Why the declaration failed.
+    pub source: DeclarationError,
+}
+
+impl ParameterSetError {
+    /// Adds the full name of the parameter to the reason that its declaration failed.
+    pub fn new(name: impl Into<String>, source: DeclarationError) -> Self {
+        Self {
+            name: name.into(),
+            source,
+        }
+    }
+}
+
+impl std::fmt::Display for ParameterSetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "failed to declare parameter '{}': {}",
+            self.name, self.source
+        )
+    }
+}
+
+impl std::error::Error for ParameterSetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+/// A type that can be a field of a [`ParameterSet`].
+///
+/// The implementation decides what the field becomes in ROS 2:
+///
+/// * A type with [`ParameterVariant`], such as `f64`, is a parameter that always has a value.
+/// * An `Option` of such a type is a parameter that can be without a value.
+/// * Another parameter set is a group of parameters. The derive macro implements this trait for it.
+///
+/// `M` is [`Writable`], or [`ReadOnly`] for a field with `#[param(read_only)]`. Only single
+/// parameters implement it for `ReadOnly`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a field of a parameter set",
+    label = "not a parameter type",
+    note = "a parameter can be a `bool`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `f32`, \
+            `f64`, `String` or `PathBuf`, or a `Vec` or an `Option` of one of these",
+    note = "`u64`, `usize`, `i128` and `u128` are missing because ROS 2 stores an integer as an \
+            `i64`, which cannot hold their largest values",
+    note = "if `{Self}` is a group of parameters, add `#[derive(ParameterSet)]` to it. A group \
+            cannot be `read_only`, but its fields can",
+    note = "if `{Self}` is a single value, give the field a `#[param(convert = ...)]`. If the type \
+            is your own, you can also implement `ParameterVariant` and call \
+            `declare_parameter_field!`"
+)]
+pub trait DeclareField<M = Writable>: Sized {
+    /// The type of the value of the parameter, which is `T` for both `T` and `Option<T>`.
+    type Value;
+
+    /// The handle, or the struct with handles for a nested set.
+    type Handle;
+
+    /// The type of `#[param(range = ...)]`. This is `()` for a field that cannot have a range.
+    type Range: Default;
+
+    /// Declares the field under its full name in ROS 2, such as `limits.max_force`. For a nested
+    /// set that is the namespace of its parameters.
+    fn declare(
+        node: &NodeState,
+        name: &str,
+        spec: FieldSpec<Self::Value, Self::Range>,
+    ) -> Result<Self::Handle, ParameterSetError>;
+
+    /// Reads the current value from the handle.
+    fn snapshot(handle: &Self::Handle) -> Self;
+
+    /// Turns a value of the field into the default for its declaration. An `Option` that is `None`
+    /// means that there is no default.
+    fn into_default(self) -> Option<Self::Value>;
+}
+
+/// Marks a field that is declared as a parameter that can be changed.
+#[doc(hidden)]
+pub struct Writable;
+
+/// Marks a field with `#[param(read_only)]`, which keeps its initial value.
+#[doc(hidden)]
+pub struct ReadOnly;
+
+/// A nested set that can have `#[param(flatten)]`. Its parameters are then declared without the
+/// name of the field in front.
+///
+/// This is not implemented for a single parameter, which would be left without a name.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be flattened into the parameter set that contains it",
+    label = "not a parameter set",
+    note = "`#[param(flatten)]` declares the parameters of a nested set without the name of the \
+            field in front, so it only works for a type with `#[derive(ParameterSet)]`"
+)]
+pub trait DeclareFlattened<M = Writable>: DeclareField<M> {
+    /// Declares the parameters of the nested set in the namespace of its parent.
+    fn declare_flattened(
+        node: &NodeState,
+        prefix: &str,
+        spec: FieldSpec<Self::Value, Self::Range>,
+    ) -> Result<Self::Handle, ParameterSetError> {
+        Self::declare(node, prefix, spec)
+    }
+}
+
+/// A field that is exactly one parameter, so not a nested set.
+///
+/// Options such as `#[param(validate = ...)]` only work for these. A nested set would ignore them,
+/// so [`assert_single_parameter`] turns that into a compile error.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this option only works for a single parameter, and `{Self}` is not one",
+    label = "not a single parameter",
+    note = "put the option on a field inside `{Self}` instead"
+)]
+pub trait DeclareSingle<M = Writable>: DeclareField<M> {}
+
+/// Compiles only if `T` is a single parameter. The derive macro calls this for a field that has an
+/// option for single parameters.
+#[doc(hidden)]
+pub fn assert_single_parameter<T: DeclareSingle<M>, M>() {}
+
+/// The options of one field, from its `#[param(...)]` attributes.
+///
+/// `V` is the type of the value and `R` the type of the range.
+#[doc(hidden)]
+pub struct FieldSpec<V, R> {
+    /// The value for when there is no override and no value from before the declaration.
+    pub default: Option<V>,
+
+    /// The description in the descriptor of the parameter, which `ros2 param describe` shows.
+    pub description: &'static str,
+
+    /// Describes in words which values are valid. If this is empty, the text that belongs to the
+    /// type is used.
+    pub constraints: &'static str,
+
+    /// The values that are valid.
+    pub range: R,
+
+    /// Ignores an override, which is a value from the command line or a parameter file.
+    pub ignore_override: bool,
+
+    /// Ignores a value from before the declaration if the parameter cannot have it, instead of
+    /// failing.
+    pub discard_mismatching_prior_value: bool,
+
+    /// Can refuse a value before it is set.
+    pub validate: Option<ValidateFn<V>>,
+
+    /// Chooses the initial value from the ones that are available.
+    pub discriminate: Option<DiscriminateFn<V>>,
+}
+
+/// The type of [`FieldSpec::validate`].
+#[doc(hidden)]
+pub type ValidateFn<V> = Box<dyn Fn(&V) -> Result<(), String> + Send + Sync>;
+
+/// The type of [`FieldSpec::discriminate`].
+#[doc(hidden)]
+pub type DiscriminateFn<V> = Box<dyn for<'a> FnOnce(AvailableValues<'a, V>) -> Option<V>>;
+
+impl<V, R: Default> Default for FieldSpec<V, R> {
+    fn default() -> Self {
+        Self {
+            default: None,
+            description: "",
+            constraints: "",
+            range: R::default(),
+            ignore_override: false,
+            discard_mismatching_prior_value: false,
+            validate: None,
+            discriminate: None,
+        }
+    }
+}
+
+/// Passes the options of a field on to the parameter builder.
+#[doc(hidden)]
+pub fn apply_spec<T: ParameterVariant>(
+    builder: ParameterBuilder<'_, T>,
+    mut spec: FieldSpec<T, T::Range>,
+) -> ParameterBuilder<'_, T> {
+    // Without a range in the attributes, this is the default range of the type
+    let range = std::mem::take(&mut spec.range);
+
+    apply_options(builder.range(range), spec)
+}
+
+/// Passes all options on to the parameter builder except the range.
+///
+/// The derive macro calls this for a field with a `#[param(convert = ...)]`. The type of its range
+/// depends on the conversion, so the macro gives the range to the builder itself.
+#[doc(hidden)]
+pub fn apply_options<T: Clone + Send + Sync + 'static, W, R>(
+    mut builder: ParameterBuilder<'_, T, W>,
+    spec: FieldSpec<T, R>,
+) -> ParameterBuilder<'_, T, W> {
+    if let Some(default) = spec.default {
+        builder = builder.default(default);
+    }
+
+    if !spec.description.is_empty() {
+        builder = builder.description(spec.description);
+    }
+
+    if !spec.constraints.is_empty() {
+        builder = builder.constraints(spec.constraints);
+    }
+
+    if spec.ignore_override {
+        builder = builder.ignore_override();
+    }
+
+    if spec.discard_mismatching_prior_value {
+        builder = builder.discard_mismatching_prior_value();
+    }
+
+    if let Some(validate) = spec.validate {
+        builder = builder.validate(validate);
+    }
+
+    if let Some(discriminate) = spec.discriminate {
+        builder = builder.discriminate(discriminate);
+    }
+
+    builder
+}
+
+/// Puts a namespace in front of the name of a parameter. ROS 2 separates them with a dot. Either of
+/// them can be empty.
+///
+/// ```
+/// # use rclrs::join_parameter_name;
+/// assert_eq!(join_parameter_name("limits", "max_force"), "limits.max_force");
+/// assert_eq!(join_parameter_name("", "max_force"), "max_force");
+/// assert_eq!(join_parameter_name("arm", ""), "arm");
+/// ```
+#[doc(hidden)]
+pub fn join_parameter_name(prefix: &str, name: &str) -> String {
+    match (prefix.is_empty(), name.is_empty()) {
+        (true, _) => name.to_string(),
+        (false, true) => prefix.to_string(),
+        (false, false) => format!("{prefix}.{name}"),
+    }
+}
+
+// An optional parameter. This is implemented for all types at once and not by the macro below.
+// Another crate can use that macro for its own type, but Rust would not let it implement a trait of
+// rclrs for an `Option`.
+//
+// An `Option` of a nested set is not a field. ROS 2 only knows the single parameters, so there is
+// nothing that says whether the group as a whole is there.
+impl<T: ParameterVariant> DeclareField<Writable> for Option<T> {
+    type Value = T;
+    type Handle = OptionalParameter<T>;
+    type Range = T::Range;
+
+    fn declare(
+        node: &NodeState,
+        name: &str,
+        spec: FieldSpec<Self::Value, Self::Range>,
+    ) -> Result<Self::Handle, ParameterSetError> {
+        apply_spec(node.declare_parameter::<T>(name), spec)
+            .optional()
+            .map_err(|error| ParameterSetError::new(name, error))
+    }
+
+    fn snapshot(handle: &Self::Handle) -> Self {
+        handle.get()
+    }
+
+    fn into_default(self) -> Option<Self::Value> {
+        self
+    }
+}
+
+impl<T: ParameterVariant> DeclareSingle<Writable> for Option<T> {}
+
+/// Allows a type that implements [`ParameterVariant`] to be a field of a [`ParameterSet`].
+///
+/// The types that rclrs supports itself already have this. Call it for a type of your own. An
+/// `Option` of the type can then be a field too, and so can a field with `#[param(read_only)]`.
+#[macro_export]
+macro_rules! declare_parameter_field {
+    // Used by the other rule, once for each mode. `$handle` is the type of the handle, and
+    // `$finish` the method of the parameter builder that returns it.
+    //
+    // The signatures name the types instead of using `Self::Value`. For an enum with a variant that
+    // is called `Value`, that would be ambiguous.
+    (@mode $t:ty, $mode:ident, $handle:ident, $finish:ident) => {
+        impl $crate::DeclareField<$crate::$mode> for $t {
+            type Value = $t;
+            type Handle = $crate::$handle<$t>;
+            type Range = <$t as $crate::ParameterVariant>::Range;
+
+            fn declare(
+                node: &$crate::NodeState,
+                name: &str,
+                spec: $crate::FieldSpec<$t, <$t as $crate::ParameterVariant>::Range>,
+            ) -> ::core::result::Result<$crate::$handle<$t>, $crate::ParameterSetError> {
+                $crate::apply_spec(node.declare_parameter::<$t>(name), spec)
+                    .$finish()
+                    .map_err(|error| $crate::ParameterSetError::new(name, error))
+            }
+
+            fn snapshot(handle: &$crate::$handle<$t>) -> Self {
+                handle.get()
+            }
+
+            fn into_default(self) -> ::core::option::Option<$t> {
+                ::core::option::Option::Some(self)
+            }
+        }
+
+        impl $crate::DeclareSingle<$crate::$mode> for $t {}
+    };
+
+    // The types to implement it for
+    ($($t:ty),* $(,)?) => { $(
+        $crate::declare_parameter_field!(@mode $t, Writable, MandatoryParameter, mandatory);
+        $crate::declare_parameter_field!(@mode $t, ReadOnly, ReadOnlyParameter, read_only);
+    )* };
+}
+
+// The Rust types that are closest to the ROS 2 types, from the `value` module
+declare_parameter_field!(
+    bool,
+    i64,
+    f64,
+    Arc<str>,
+    Arc<[u8]>,
+    Arc<[bool]>,
+    Arc<[i64]>,
+    Arc<[f64]>,
+    Arc<[Arc<str>]>,
+);
+
+// A parameter whose ROS 2 type can change
+declare_parameter_field!(ParameterValue);
+
+// The other Rust types, from the `std_types` module
+declare_parameter_field!(i8, i16, i32, u8, u16, u32, f32, String, PathBuf);
+
+declare_parameter_field!(
+    Vec<bool>,
+    Vec<i8>,
+    Vec<i16>,
+    Vec<i32>,
+    Vec<i64>,
+    Vec<u8>,
+    Vec<u16>,
+    Vec<u32>,
+    Vec<f32>,
+    Vec<f64>,
+    Vec<String>,
+    Vec<PathBuf>,
+);

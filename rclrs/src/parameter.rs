@@ -3,6 +3,7 @@ mod conversion;
 mod override_map;
 mod range;
 mod service;
+mod set;
 mod std_types;
 mod value;
 
@@ -11,6 +12,7 @@ pub use conversion::*;
 pub(crate) use override_map::*;
 pub use range::*;
 use service::*;
+pub use set::*;
 pub use value::*;
 
 use ros_env::rcl_interfaces::msg::rmw::ParameterType;
