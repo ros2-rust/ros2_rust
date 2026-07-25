@@ -1264,6 +1264,45 @@ impl ParameterInterface {
     }
 }
 
+/// Helpers for the tests of this module and the ones below it.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::{CreateBasicExecutor, IntoNodeOptions};
+    use ros_env::rcl_interfaces::{
+        msg::rmw::ParameterDescriptor, srv::rmw::DescribeParameters_Request,
+    };
+    use rosidl_runtime_rs::{seq, Sequence};
+
+    /// Creates a node that is configured by a parameter file with the text `yaml`.
+    ///
+    /// The file is read when the node is created, so it does not have to be kept afterwards.
+    pub(crate) fn node_with_parameter_file(name: &str, yaml: &str) -> Node {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), yaml).unwrap();
+
+        crate::Context::default()
+            .create_basic_executor()
+            .create_node(name.arguments([
+                "--ros-args",
+                "--params-file",
+                &file.path().display().to_string(),
+            ]))
+            .unwrap()
+    }
+
+    /// The descriptor of a parameter, which is what `ros2 param describe` shows.
+    pub(crate) fn parameter_descriptor(node: &Node, name: &str) -> ParameterDescriptor {
+        let map = node.parameter_interface().parameter_map.lock().unwrap();
+        let request = DescribeParameters_Request {
+            names: seq![name.into()],
+        };
+
+        let response = service::describe_parameters(request, &map);
+        response.descriptors[0].clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

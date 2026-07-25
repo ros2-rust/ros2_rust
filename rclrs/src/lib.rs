@@ -178,6 +178,10 @@
 //! # Ok::<(), RclrsError>(())
 //! ```
 
+// The code that `#[derive(ParameterSet)]` generates refers to this crate as `::rclrs`. This gives
+// the crate that name inside itself too, for its own tests.
+extern crate self as rclrs;
+
 mod action;
 mod arguments;
 mod client;
@@ -220,6 +224,7 @@ pub use parameter::*;
 pub use publisher::*;
 pub use qos::*;
 pub use rcl_bindings::rmw_request_id_t;
+pub use rclrs_macros::ParameterSet;
 pub use service::*;
 pub use subscription::*;
 pub use time::*;

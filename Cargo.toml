@@ -3,3 +3,14 @@ members = [
   "rclrs",
 ]
 resolver = "3"
+
+# rclrs-macros is not a member of this workspace, so that it can be built without a ROS
+# installation. This makes colcon find it anyway.
+[workspace.metadata.colcon]
+additional-packages = ["rclrs-macros"]
+
+# rclrs depends on rclrs-macros by version. A path would no longer be right in the copy of
+# rclrs/Cargo.toml that `cargo ament-build` installs. This file is not installed, so a path works
+# here. It is only used without colcon, which has a patch of its own for the installed crate.
+[patch.crates-io]
+rclrs-macros = { path = "rclrs-macros" }

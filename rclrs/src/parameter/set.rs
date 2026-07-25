@@ -41,6 +41,55 @@ use crate::{
 /// [`load_parameters`]: NodeState::load_parameters
 /// [`retain_parameters`]: NodeState::retain_parameters
 /// [`declare_parameters`]: NodeState::declare_parameters
+///
+/// # Example
+///
+/// ```
+/// use rclrs::*;
+///
+/// /// Configuration of a robot that drives on two wheels.
+/// #[derive(ParameterSet, Debug)]
+/// struct DriveConfig {
+///     /// Maximum forward speed in m/s.
+///     #[param(default = 1.5, range = 0.0..=10.0)]
+///     max_speed: f64,
+///
+///     /// Names of the wheel joints.
+///     #[param(default = ["left_wheel", "right_wheel"])]
+///     wheels: Vec<String>,
+///
+///     /// Name of the camera, if there is one.
+///     camera: Option<String>,
+///
+///     /// Safety limits.
+///     limits: Limits,
+/// }
+///
+/// #[derive(ParameterSet, Debug)]
+/// struct Limits {
+///     /// Maximum motor force in N.
+///     #[param(default = 100.0)]
+///     max_force: f64,
+/// }
+///
+/// let executor = Context::default().create_basic_executor();
+/// let node = executor.create_node("drive_controller")?;
+///
+/// // Declares max_speed, wheels, camera and limits.max_force
+/// let config: DriveConfig = node.load_parameters()?;
+/// assert_eq!(config.limits.max_force, 100.0);
+/// # Ok::<(), RclrsError>(())
+/// ```
+///
+/// This parameter file sets two of them. The others get their default value:
+///
+/// ```yaml
+/// drive_controller:
+///   ros__parameters:
+///     max_speed: 2.0
+///     limits:
+///       max_force: 80.0
+/// ```
 pub trait ParameterSet: Sized {
     /// The struct with the parameter handles. It has the same fields as this one.
     type Handles: ParameterSetHandles<Values = Self>;
@@ -211,6 +260,35 @@ pub trait DeclareSingle<M = Writable>: DeclareField<M> {}
 
 /// Compiles only if `T` is a single parameter. The derive macro calls this for a field that has an
 /// option for single parameters.
+///
+/// `validate` works on a field that is a parameter:
+///
+/// ```
+/// # use rclrs::*;
+/// # fn check(_: &f64) -> Result<(), String> { Ok(()) }
+/// #[derive(ParameterSet)]
+/// struct Limits {
+///     #[param(default = 1.0, validate = check)]
+///     max_force: f64,
+/// }
+/// ```
+///
+/// It does not work on a field that is a nested set:
+///
+/// ```compile_fail,E0277
+/// # use rclrs::*;
+/// # fn check(_: &Limits) -> Result<(), String> { Ok(()) }
+/// # #[derive(ParameterSet)]
+/// # struct Limits {
+/// #     #[param(default = 1.0)]
+/// #     max_force: f64,
+/// # }
+/// #[derive(ParameterSet)]
+/// struct DriveConfig {
+///     #[param(validate = check)]
+///     limits: Limits,
+/// }
+/// ```
 #[doc(hidden)]
 pub fn assert_single_parameter<T: DeclareSingle<M>, M>() {}
 
@@ -375,6 +453,53 @@ impl<T: ParameterVariant> DeclareSingle<Writable> for Option<T> {}
 ///
 /// The types that rclrs supports itself already have this. Call it for a type of your own. An
 /// `Option` of the type can then be a field too, and so can a field with `#[param(read_only)]`.
+///
+/// ```
+/// use rclrs::*;
+/// use std::sync::Arc;
+///
+/// /// The name of a computer, which cannot be empty.
+/// #[derive(Clone)]
+/// struct Hostname(Arc<str>);
+///
+/// impl From<Hostname> for ParameterValue {
+///     fn from(value: Hostname) -> Self {
+///         ParameterValue::String(value.0)
+///     }
+/// }
+///
+/// impl TryFrom<ParameterValue> for Hostname {
+///     type Error = ParameterValueError;
+///
+///     fn try_from(value: ParameterValue) -> Result<Self, Self::Error> {
+///         match value {
+///             ParameterValue::String(name) if !name.is_empty() => Ok(Hostname(name)),
+///             ParameterValue::String(_) => {
+///                 Err(ParameterValueError::Invalid("a hostname cannot be empty".into()))
+///             }
+///             _ => Err(ParameterValueError::TypeMismatch),
+///         }
+///     }
+/// }
+///
+/// impl ParameterVariant for Hostname {
+///     type Range = ();
+///
+///     fn kind() -> ParameterKind {
+///         ParameterKind::String
+///     }
+/// }
+///
+/// declare_parameter_field!(Hostname);
+///
+/// #[derive(ParameterSet)]
+/// struct Config {
+///     #[param(default = Hostname("localhost".into()))]
+///     host: Hostname,
+///
+///     fallback: Option<Hostname>,
+/// }
+/// ```
 #[macro_export]
 macro_rules! declare_parameter_field {
     // Used by the other rule, once for each mode. `$handle` is the type of the handle, and
@@ -450,3 +575,7 @@ declare_parameter_field!(
     Vec<String>,
     Vec<PathBuf>,
 );
+
+#[cfg(test)]
+#[path = "set_tests.rs"]
+mod tests;

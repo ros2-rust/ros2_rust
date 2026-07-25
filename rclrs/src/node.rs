@@ -1504,6 +1504,27 @@ impl NodeState {
     ///
     /// The handles own the parameters. Dropping them undeclares the parameters, so keep them for as
     /// long as the parameters are needed. [`Self::retain_parameters`] leaves that to the node.
+    ///
+    /// # Example
+    /// ```
+    /// # use rclrs::*;
+    /// #[derive(ParameterSet)]
+    /// struct DriveConfig {
+    ///     /// Maximum forward speed in m/s.
+    ///     #[param(default = 1.5, range = 0.0..=10.0)]
+    ///     max_speed: f64,
+    /// }
+    ///
+    /// let executor = Context::default().create_basic_executor();
+    /// let node = executor.create_node("drive_controller")?;
+    ///
+    /// let params = node.declare_parameters::<DriveConfig>()?;
+    /// assert_eq!(params.max_speed.get(), 1.5);
+    ///
+    /// params.max_speed.set(2.0)?;
+    /// assert_eq!(params.max_speed.get(), 2.0);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
     pub fn declare_parameters<T: ParameterSet>(&self) -> Result<T::Handles, ParameterSetError> {
         self.declare_parameters_with_prefix::<T>("")
     }
@@ -1530,6 +1551,34 @@ impl NodeState {
     /// The handles are also the place to register `on_change` callbacks. Such a callback belongs to
     /// the parameter, so it keeps running after the handles are dropped. It replaces the one from
     /// `#[param(on_change = ...)]`, if there is one.
+    ///
+    /// # Example
+    /// ```
+    /// # use rclrs::*;
+    /// # use std::sync::Arc;
+    /// #[derive(ParameterSet)]
+    /// struct DriveConfig {
+    ///     /// Maximum forward speed in m/s.
+    ///     #[param(default = 1.5)]
+    ///     max_speed: f64,
+    /// }
+    ///
+    /// let executor = Context::default().create_basic_executor();
+    /// let node = executor.create_node("drive_controller")?;
+    /// let params = node.retain_parameters::<DriveConfig>()?;
+    ///
+    /// // The node owns the callback, so the callback should not own the node
+    /// let weak_node = Arc::downgrade(&node);
+    /// params.max_speed.on_change(move |speed| {
+    ///     if let Some(node) = weak_node.upgrade() {
+    ///         log_info!(node.logger(), "The maximum speed is now {speed} m/s");
+    ///     }
+    /// });
+    /// # Ok::<(), RclrsError>(())
+    /// ```
+    ///
+    /// With an `Arc` of the node instead of the [`Weak`](std::sync::Weak), the node and the
+    /// callback would keep each other alive forever.
     pub fn retain_parameters<T: ParameterSet>(&self) -> Result<Arc<T::Handles>, ParameterSetError>
     where
         T::Handles: Send + Sync + 'static,
@@ -1566,6 +1615,24 @@ impl NodeState {
     /// with `ros2 param set`, and that reports success even though this copy keeps the old value.
     /// Add `#[param(read_only)]` to a field to refuse such a change, or use
     /// [`Self::retain_parameters`] to follow it.
+    ///
+    /// # Example
+    /// ```
+    /// # use rclrs::*;
+    /// #[derive(ParameterSet)]
+    /// struct DriveConfig {
+    ///     /// Maximum forward speed in m/s.
+    ///     #[param(default = 1.5, read_only)]
+    ///     max_speed: f64,
+    /// }
+    ///
+    /// let executor = Context::default().create_basic_executor();
+    /// let node = executor.create_node("drive_controller")?;
+    ///
+    /// let config: DriveConfig = node.load_parameters()?;
+    /// assert_eq!(config.max_speed, 1.5);
+    /// # Ok::<(), RclrsError>(())
+    /// ```
     pub fn load_parameters<T: ParameterSet>(&self) -> Result<T, ParameterSetError>
     where
         T::Handles: Send + Sync + 'static,

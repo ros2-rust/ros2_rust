@@ -36,6 +36,10 @@ async-std = "1.13"
 # Needed for dynamic messages
 libloading = "0.8"
 
+# Provides #[derive(ParameterSet)], which this crate re-exports. The generated code uses items of
+# this crate that are not public API, so the versions have to match exactly.
+rclrs-macros = "=0.8.0"
+
 ros-env = "0.3"
 
 # Needed for the Message trait, among others

@@ -1,0 +1,75 @@
+//! Procedural macros for [rclrs](https://docs.rs/rclrs), the ROS 2 client library for Rust.
+//!
+//! Rust requires derive macros to be in a crate of their own. `rclrs` re-exports everything in
+//! here, so depend on that crate rather than on this one.
+
+use proc_macro::TokenStream;
+
+mod parameter_set;
+
+/// Declares the fields of a struct as a group of ROS 2 parameters.
+///
+/// This implements the trait `rclrs::ParameterSet`, which describes what a parameter set is. Use
+/// `declare_parameters`, `retain_parameters` or `load_parameters` on a node to declare one.
+///
+/// # Struct attributes
+///
+/// * `#[parameters(namespace = "drive")]`: declare the parameters under `drive`, as in
+///   `drive.max_speed`. Without it they have no namespace, so that the struct has the same shape as
+///   the parameter file. It only applies to the set that is declared on the node. A nested set is
+///   named after its field.
+/// * `#[parameters(default = expr)]`: take the default value of each field from `expr`, which is a
+///   value of the struct itself, such as `Self::default()`. A field that has a
+///   `#[param(default = ...)]` of its own keeps that one.
+/// * `#[parameters(handles = MyHandles)]`: the name of the generated struct with the parameter
+///   handles. By default this is the name of the struct followed by `Params`. Its fields are as
+///   visible as the ones of the struct.
+///
+/// # Field attributes
+///
+/// These describe the parameter:
+///
+/// * `#[param(default = expr)]`: the default value, in the type of the field. String and array
+///   literals are converted, so `["a", "b"]` works for a `Vec<String>`.
+/// * `#[param(range = 0.0..=10.0, step = 0.5)]`: the values that are valid, as a Rust range. The
+///   step is optional. A range in ROS 2 includes both of its ends, so `0..10` is stored as `0..=9`
+///   and `0.0..10.0` does not compile.
+/// * `#[param(read_only)]`: the parameter keeps its initial value.
+/// * `#[param(description = "...")]`: the description that `ros2 param describe` shows. By default
+///   this is the doc comment of the field.
+/// * `#[param(constraints = "...")]`: describes in words which values are valid. It is only shown,
+///   not enforced. By default this is the text that belongs to the type of the field.
+/// * `#[param(rename = "name")]`: the name of the parameter in ROS 2, if it is not the name of the
+///   field.
+/// * `#[param(convert = expr)]`: a `ParameterConversion`, which says how the value is stored in
+///   ROS 2. This is for a type that cannot implement `ParameterVariant`, such as one from another
+///   crate. A `range` is then in the units that are stored.
+///
+/// These are functions that rclrs calls:
+///
+/// * `#[param(validate = expr)]`: `fn(&T) -> Result<(), String>`, which can refuse a value before
+///   it is set.
+/// * `#[param(on_change = expr)]`: `fn(&T)`, or `fn(Option<&T>)` for an `Option` field, which runs
+///   after a value was set. Calling `on_change` on the handle replaces it.
+/// * `#[param(discriminate = expr)]`: chooses the initial value from the ones that are available.
+///
+/// These decide which values the declaration takes into account:
+///
+/// * `#[param(ignore_override)]`: ignore a value from the command line or a parameter file.
+/// * `#[param(discard_mismatching_prior_value)]`: ignore a value that was set before the
+///   declaration if the parameter cannot have it, instead of failing.
+///
+/// These are for fields that are not a single parameter:
+///
+/// * `#[param(flatten)]`: declare the parameters of a nested set without the name of the field in
+///   front.
+/// * `#[param(skip)]`: the field is not a parameter. It gets its `Default` value.
+#[proc_macro_derive(ParameterSet, attributes(parameters, param))]
+pub fn derive_parameter_set(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+
+    match parameter_set::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
