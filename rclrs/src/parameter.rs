@@ -41,40 +41,18 @@ use tokio::sync::watch;
 // * Explicit API for access to undeclared parameters by having a
 //   `node.use_undeclared_parameters()` API that allows access to all parameters.
 
-#[derive(Clone, Debug)]
-struct ParameterOptionsStorage {
+/// Options that can be attached to a parameter, such as description, ranges.
+/// Some of this data will be used to populate the ParameterDescriptor, the ROS 2 message that
+/// describes a parameter to other nodes and to tools such as `ros2 param describe`.
+///
+/// The range is held in the erased [`ParameterRanges`] form that the descriptor and every range
+/// check use, because a range constrains the stored value rather than the Rust type it is read
+/// back as.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ParameterOptions {
     description: Arc<str>,
     constraints: Arc<str>,
     ranges: ParameterRanges,
-}
-
-impl<T: ParameterVariant> From<ParameterOptions<T>> for ParameterOptionsStorage {
-    fn from(opts: ParameterOptions<T>) -> Self {
-        Self {
-            description: opts.description,
-            constraints: opts.constraints,
-            ranges: opts.ranges.into(),
-        }
-    }
-}
-
-/// Options that can be attached to a parameter, such as description, ranges.
-/// Some of this data will be used to populate the ParameterDescriptor
-#[derive(Clone, Debug)]
-pub struct ParameterOptions<T: ParameterVariant> {
-    description: Arc<str>,
-    constraints: Arc<str>,
-    ranges: T::Range,
-}
-
-impl<T: ParameterVariant> Default for ParameterOptions<T> {
-    fn default() -> Self {
-        Self {
-            description: Arc::from(""),
-            constraints: Arc::from(""),
-            ranges: Default::default(),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -93,7 +71,7 @@ pub struct ParameterBuilder<'a, T: ParameterVariant> {
     ignore_override: bool,
     discard_mismatching_prior_value: bool,
     discriminator: DiscriminatorFunction<'a, T>,
-    options: ParameterOptions<T>,
+    options: ParameterOptions,
     interface: &'a ParameterInterface,
     validate: Option<TypedValidateCallback<T>>,
 }
@@ -149,7 +127,7 @@ impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
 
     /// Sets the range for the parameter.
     pub fn range(mut self, range: T::Range) -> Self {
-        self.options.ranges = range;
+        self.options.ranges = range.into();
         self
     }
 
@@ -297,7 +275,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for OptionalParameter
     type Error = DeclarationError;
 
     fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
-        let ranges = builder.options.ranges.clone().into();
+        let ranges = builder.options.ranges.clone();
         let initial_value = builder.interface.get_declaration_initial_value::<T>(
             &builder.name,
             builder.default_value,
@@ -328,7 +306,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for OptionalParameter
             builder.name.clone(),
             T::kind(),
             DeclaredValue::Optional(value.clone()),
-            builder.options.into(),
+            builder.options,
             type_erased_validate,
             Some(change_tx.clone()),
         );
@@ -381,7 +359,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for MandatoryParamete
     type Error = DeclarationError;
 
     fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
-        let ranges = builder.options.ranges.clone().into();
+        let ranges = builder.options.ranges.clone();
         let initial_value = builder.interface.get_declaration_initial_value::<T>(
             &builder.name,
             builder.default_value,
@@ -415,7 +393,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for MandatoryParamete
             builder.name.clone(),
             T::kind(),
             DeclaredValue::Mandatory(value.clone()),
-            builder.options.into(),
+            builder.options,
             type_erased_validate,
             Some(change_tx.clone()),
         );
@@ -497,7 +475,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for ReadOnlyParameter
     type Error = DeclarationError;
 
     fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
-        let ranges = builder.options.ranges.clone().into();
+        let ranges = builder.options.ranges.clone();
         let initial_value = builder.interface.get_declaration_initial_value::<T>(
             &builder.name,
             builder.default_value,
@@ -522,7 +500,7 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for ReadOnlyParameter
             builder.name.clone(),
             T::kind(),
             DeclaredValue::ReadOnly(value.clone()),
-            builder.options.into(),
+            builder.options,
             None,
             None,
         );
@@ -541,7 +519,7 @@ type OnChangeCallback = Arc<dyn Fn(Option<&ParameterValue>) + Send + Sync>;
 struct DeclaredStorage {
     value: DeclaredValue,
     kind: ParameterKind,
-    options: ParameterOptionsStorage,
+    options: ParameterOptions,
     validate: Option<ValidateCallback>,
     on_change: Option<OnChangeCallback>,
     change_tx: Option<watch::Sender<()>>,
@@ -1132,7 +1110,10 @@ impl ParameterInterface {
             ignore_override: false,
             discard_mismatching_prior_value: false,
             discriminator: Box::new(default_initial_value_discriminator::<T>),
-            options: Default::default(),
+            options: ParameterOptions {
+                ranges: T::Range::default().into(),
+                ..Default::default()
+            },
             interface: self,
             validate: None,
         }
@@ -1203,7 +1184,7 @@ impl ParameterInterface {
         name: Arc<str>,
         kind: ParameterKind,
         value: DeclaredValue,
-        options: ParameterOptionsStorage,
+        options: ParameterOptions,
         validate: Option<ValidateCallback>,
         change_tx: Option<watch::Sender<()>>,
     ) {
@@ -1229,6 +1210,13 @@ impl ParameterInterface {
 mod tests {
     use super::*;
     use crate::*;
+
+    fn test_node(name: &str) -> Node {
+        Context::default()
+            .create_basic_executor()
+            .create_node(name)
+            .unwrap()
+    }
 
     fn validate_multiple_of_5(value: &i64) -> Result<(), String> {
         if *value % 5 != 0 {
@@ -2230,5 +2218,68 @@ mod tests {
 
         param.set(75).unwrap();
         assert_eq!(sub.get(), 75);
+    }
+
+    /// A type that is limited to a range wherever it is used.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Percentage(i64);
+
+    impl From<Percentage> for ParameterValue {
+        fn from(value: Percentage) -> Self {
+            ParameterValue::Integer(value.0)
+        }
+    }
+
+    impl TryFrom<ParameterValue> for Percentage {
+        type Error = ParameterValueError;
+
+        fn try_from(value: ParameterValue) -> Result<Self, Self::Error> {
+            i64::try_from(value).map(Percentage)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct PercentageRange;
+
+    impl From<PercentageRange> for ParameterRanges {
+        fn from(_: PercentageRange) -> Self {
+            ParameterRange {
+                lower: Some(0),
+                upper: Some(100),
+                step: None,
+            }
+            .into()
+        }
+    }
+
+    impl ParameterVariant for Percentage {
+        type Range = PercentageRange;
+
+        fn kind() -> ParameterKind {
+            ParameterKind::Integer
+        }
+    }
+
+    #[test]
+    fn test_the_default_range_of_a_type_applies() {
+        let node = test_node("test_the_default_range_of_a_type_applies");
+
+        let result = node
+            .declare_parameter("too_much")
+            .default(Percentage(150))
+            .mandatory();
+
+        assert_eq!(result.err(), Some(DeclarationError::InitialValueOutOfRange));
+
+        let share = node
+            .declare_parameter("share")
+            .default(Percentage(50))
+            .mandatory()
+            .unwrap();
+
+        assert!(matches!(
+            share.set(Percentage(150)),
+            Err(ParameterValueError::OutOfRange)
+        ));
     }
 }
