@@ -217,11 +217,36 @@ impl<'a, T: Clone + Send + Sync + 'static, W> ParameterBuilder<'a, T, W> {
 impl<T: ParameterVariant> ParameterBuilder<'_, T> {
     /// Sets the range for the parameter, in the terms of its own type.
     ///
+    /// Values outside the range are refused. The range is also part of the parameter's descriptor,
+    /// which is how other nodes and `ros2 param describe` can see it.
+    ///
+    /// The range can be written as a Rust range:
+    ///
+    /// ```
+    /// # use rclrs::*;
+    /// # let node = Context::default().create_basic_executor().create_node("range")?;
+    /// let gain = node.declare_parameter("gain").default(0.5).range(0.0..=1.0).mandatory()?;
+    /// let port = node.declare_parameter("port").default(8080).range(1024..).mandatory()?;
+    ///
+    /// // A Rust range has no step, so that is added to the converted range
+    /// let angle = node
+    ///     .declare_parameter("angle")
+    ///     .default(90)
+    ///     .range(ParameterRange::from(0..=360).with_step(45))
+    ///     .mandatory()?;
+    /// # Ok::<(), RclrsError>(())
+    /// ```
+    ///
+    /// A range in ROS 2 always includes both of its ends. For integers, `0..10` is therefore
+    /// stored as `0..=9`. For floats there is no such value to stop at, so `0.0..10.0` does not
+    /// compile. Use `0.0..=10.0`, and [`Self::validate`] if the end itself has to be refused.
+    ///
     /// Only available where the type describes a range of its own, which is what keeps the bounds
     /// in the units the parameter is read back in and makes a literal that does not fit a compile
     /// error. A parameter declared with a [`ParameterConversion`] has no `Range` to name and uses
     /// [`Self::stored_range`] instead.
-    pub fn range(mut self, range: T::Range) -> Self {
+    pub fn range(mut self, range: impl Into<T::Range>) -> Self {
+        let range: T::Range = range.into();
         self.options.ranges = range.into();
         self
     }
@@ -231,7 +256,7 @@ impl<T, W: StoredType> ParameterBuilder<'_, T, W> {
     /// Sets the range for the parameter, in the terms its conversion stores it in.
     ///
     /// This is for a parameter declared with a [`ParameterConversion`]. [`Self::range`] is the
-    /// one for a type that describes a range of its own.
+    /// one for a type that describes a range of its own. Both accept Rust ranges.
     ///
     /// ```
     /// # use rclrs::*;
@@ -241,7 +266,7 @@ impl<T, W: StoredType> ParameterBuilder<'_, T, W> {
     /// let timeout = node
     ///     .declare_parameter_with("timeout", seconds)
     ///     .default(Duration::from_secs(1))
-    ///     .stored_range(ParameterRange { lower: Some(0.0), upper: Some(5.0), step: None })
+    ///     .stored_range(0.0..=5.0)
     ///     .mandatory()?;
     /// # Ok::<(), RclrsError>(())
     /// ```
@@ -257,7 +282,7 @@ impl<T, W: StoredType> ParameterBuilder<'_, T, W> {
     /// let timeout = node
     ///     .declare_parameter_with("timeout", seconds)
     ///     .default(Duration::from_secs(1))
-    ///     .stored_range(ParameterRange { lower: Some(0), upper: Some(5), step: None })
+    ///     .stored_range(0..=5)
     ///     .mandatory()?;
     /// # Ok::<(), RclrsError>(())
     /// ```

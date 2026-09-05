@@ -1,6 +1,7 @@
 use crate::{DeclarationError, ParameterValue, ParameterVariant};
 use ros_env::rcl_interfaces::msg::rmw::{FloatingPointRange, IntegerRange};
 use rosidl_runtime_rs::{seq, BoundedSequence};
+use std::ops::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 
 impl From<ParameterRange<f64>> for ParameterRanges {
     fn from(params: ParameterRange<f64>) -> Self {
@@ -115,6 +116,9 @@ impl ParameterRanges {
 }
 
 /// Describes the range for paramter type T.
+///
+/// A Rust range such as `0.0..=1.0` converts into one of these. Both bounds are part of the range,
+/// as in ROS 2, so a range that excludes its end only converts for integers.
 #[derive(Clone, Debug, Default)]
 pub struct ParameterRange<T: ParameterVariant + PartialOrd> {
     /// Lower limit, if set the parameter must be >= l.
@@ -127,6 +131,22 @@ pub struct ParameterRange<T: ParameterVariant + PartialOrd> {
     /// If lower is `Some(0)`, upper is `Some(10)` and step is `Some(3)`, acceptable values are:
     /// `[0, 3, 6, 9, 10]`.
     pub step: Option<T>,
+}
+
+impl<T: ParameterVariant + PartialOrd> ParameterRange<T> {
+    /// Sets the step, which is the distance between the valid values. See [`Self::step`].
+    ///
+    /// A Rust range has no step, so this adds one to a range that was converted from it:
+    ///
+    /// ```
+    /// # use rclrs::ParameterRange;
+    /// // Allows 0, 5 and 10
+    /// let range = ParameterRange::from(0..=10).with_step(5);
+    /// ```
+    pub fn with_step(mut self, step: T) -> Self {
+        self.step = Some(step);
+        self
+    }
 }
 
 impl<T: ParameterVariant + PartialOrd + Default> ParameterRange<T> {
@@ -213,10 +233,138 @@ impl ParameterRange<f64> {
     }
 }
 
+// Conversions from the Rust ranges, so that a range can be written as `0.0..=1.0`. A ROS 2 range
+// includes both of its ends, so these four mean exactly the same in ROS 2.
+
+impl<T: ParameterVariant + PartialOrd> From<RangeInclusive<T>> for ParameterRange<T> {
+    fn from(range: RangeInclusive<T>) -> Self {
+        let (lower, upper) = range.into_inner();
+
+        Self {
+            lower: Some(lower),
+            upper: Some(upper),
+            step: None,
+        }
+    }
+}
+
+impl<T: ParameterVariant + PartialOrd> From<RangeFrom<T>> for ParameterRange<T> {
+    fn from(range: RangeFrom<T>) -> Self {
+        Self {
+            lower: Some(range.start),
+            upper: None,
+            step: None,
+        }
+    }
+}
+
+impl<T: ParameterVariant + PartialOrd> From<RangeToInclusive<T>> for ParameterRange<T> {
+    fn from(range: RangeToInclusive<T>) -> Self {
+        Self {
+            lower: None,
+            upper: Some(range.end),
+            step: None,
+        }
+    }
+}
+
+impl<T: ParameterVariant + PartialOrd> From<RangeFull> for ParameterRange<T> {
+    fn from(_: RangeFull) -> Self {
+        Self {
+            lower: None,
+            upper: None,
+            step: None,
+        }
+    }
+}
+
+// A range that excludes its end only converts for integers, where `0..10` is the same as `0..=9`.
+// There are deliberately no such conversions for floats. The closest float below the end would not
+// keep the end out, because values that are close to a bound are accepted. Any bound further down
+// would refuse valid values and look odd in the descriptor.
+
+impl From<Range<i64>> for ParameterRange<i64> {
+    fn from(range: Range<i64>) -> Self {
+        Self::excluding_end(Some(range.start), range.end)
+    }
+}
+
+impl From<RangeTo<i64>> for ParameterRange<i64> {
+    fn from(range: RangeTo<i64>) -> Self {
+        Self::excluding_end(None, range.end)
+    }
+}
+
+impl ParameterRange<i64> {
+    /// The range up to the last integer before `end`.
+    fn excluding_end(lower: Option<i64>, end: i64) -> Self {
+        match end.checked_sub(1) {
+            Some(upper) => Self {
+                lower,
+                upper: Some(upper),
+                step: None,
+            },
+            // There is no integer below `end`, so the range is empty. A conversion cannot fail, so
+            // this returns bounds in the wrong order, which the declaration refuses.
+            None => Self {
+                lower: Some(i64::MAX),
+                upper: Some(i64::MIN),
+                step: None,
+            },
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Context, CreateBasicExecutor, ParameterValueError};
+
+    #[test]
+    fn test_rust_ranges_convert_to_parameter_ranges() {
+        fn bounds<T: ParameterVariant + PartialOrd>(
+            range: impl Into<ParameterRange<T>>,
+        ) -> (Option<T>, Option<T>) {
+            let range = range.into();
+            (range.lower, range.upper)
+        }
+
+        assert_eq!(bounds(0.0..=1.0), (Some(0.0), Some(1.0)));
+        assert_eq!(bounds(1024..), (Some(1024), None));
+        assert_eq!(bounds(..=0.0), (None, Some(0.0)));
+        assert_eq!(bounds::<i64>(..), (None, None));
+
+        // These exclude their end, so they stop one integer earlier
+        assert_eq!(bounds(0..10), (Some(0), Some(9)));
+        assert_eq!(bounds(..10), (None, Some(9)));
+    }
+
+    #[test]
+    fn test_an_empty_rust_range_fails_the_declaration() {
+        let node = Context::default()
+            .create_basic_executor()
+            .create_node("empty_ranges")
+            .unwrap();
+
+        let empty = [
+            ParameterRange::from(5..5),
+            ParameterRange::from(..i64::MIN),
+            ParameterRange::from(i64::MIN..i64::MIN),
+        ];
+
+        for range in empty {
+            let declared = node
+                .declare_parameter("empty")
+                .default(i64::MIN)
+                .range(range)
+                .mandatory();
+
+            assert!(matches!(
+                declared.err(),
+                Some(DeclarationError::InvalidRange)
+            ));
+        }
+    }
 
     #[test]
     fn test_a_range_refuses_nan_and_infinity() {
