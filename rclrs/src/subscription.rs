@@ -598,7 +598,7 @@ mod tests {
                 // Publish the message, which should trigger the executor to stop spinning
                 publisher.publish(Empty::default()).unwrap();
 
-                if let Some(_) = receiver.next().await {
+                if receiver.next().await.is_some() {
                     send_success.store(true, Ordering::Release);
                     if let Some(promise) = promise.lock().unwrap().take() {
                         promise.send(()).unwrap();

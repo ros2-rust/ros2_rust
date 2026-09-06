@@ -439,7 +439,7 @@ impl<'a> NodeOptions<'a> {
             #[cfg(not(ros_distro = "humble"))]
             logger_service: Mutex::new(None),
             graph_change_action,
-            commands: Arc::clone(&commands),
+            commands: Arc::clone(commands),
             handle,
         });
         node.time_source.attach_node(&node);
