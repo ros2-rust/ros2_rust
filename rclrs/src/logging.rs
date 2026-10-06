@@ -384,7 +384,8 @@ macro_rules! log_unconditional {
 /// have succeeded since the last `LoggingLifecycle::drop`.
 ///
 /// Lock ordering: always lock [`ENTITY_LIFECYCLE_MUTEX`] before this lock when
-/// taking both.
+/// taking both. The user count in `LoggingConfiguration` comes before either of
+/// them, so never create or drop a context while holding one of these locks.
 pub(crate) static LOGGING_SEVERITY_LOCK: RwLock<bool> = RwLock::new(false);
 
 /// Checks whether a log is still inside of its throttle interval, without
