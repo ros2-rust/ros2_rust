@@ -7,8 +7,8 @@ use crate::{
 };
 use ros_env::{action_msgs::srv::CancelGoal_Response, builtin_interfaces::msg::Time};
 use rosidl_runtime_rs::{
-    Action, Message, RmwFeedbackMessage, RmwGoalRequest, RmwGoalResponse, RmwMessage,
-    RmwResultRequest, RmwResultResponse,
+    Action, Message, RmwFeedbackMessage, RmwGoalRequest, RmwGoalResponse, RmwResultRequest,
+    RmwResultResponse,
 };
 use std::{
     any::Any,
@@ -617,9 +617,7 @@ impl<A: Action> ActionClientGoalBoard<A> {
         goal: A::Goal,
     ) -> Result<RequestedGoalClient<A>, RclrsError> {
         let goal_id: GoalUuid = uuid::Uuid::new_v4().as_bytes().into();
-        let goal_rmw = <A::Goal as Message>::into_rmw_message(Cow::Owned(goal))
-            .into_owned()
-            .try_into_cpu()?;
+        let goal_rmw = <A::Goal as Message>::into_rmw_message(Cow::Owned(goal)).into_owned();
         let request = A::create_goal_request(&*goal_id, goal_rmw);
 
         let (sender, receiver) = oneshot_channel();
