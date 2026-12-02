@@ -82,7 +82,7 @@ fn sequence_messages_support_field_iteration_and_debug() {
     }
 }
 
-#[cfg(feature = "rosidl-buffer")]
+#[cfg(rosidl_buffer_bridge)]
 #[test]
 fn bounded_opaque_fields_support_lookup_iteration_and_debug() {
     use ros_env::test_msgs;

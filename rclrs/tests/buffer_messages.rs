@@ -1,10 +1,12 @@
 // Copyright 2026 Open Source Robotics Foundation, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(feature = "rosidl-buffer")]
+#![cfg(rosidl_buffer_bridge)]
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use rclrs::{Context, CreateBasicExecutor, SpinOptions};
 use ros_env::{rcl_interfaces, sensor_msgs};
@@ -30,7 +32,7 @@ fn one_cpu_publication_reaches_both_representations() {
         .create_subscription::<sensor_msgs::msg::buffer::Image, _>(
             rclrs::SubscriptionOptions::new(&topic).acceptable_buffer_backends("cpu"),
             move |image: sensor_msgs::msg::buffer::Image| {
-                let name = image.data.backend_name().unwrap();
+                let name = image.data.backend_type().unwrap();
                 buffer_received.lock().unwrap().1 = Some((name, image.data.to_vec().unwrap()));
             },
         )

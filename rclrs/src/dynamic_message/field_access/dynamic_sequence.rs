@@ -289,7 +289,7 @@ trait NativeSequenceView<T>: Debug {
     fn is_rosidl_buffer(&self) -> bool;
     fn as_any(&self) -> &dyn std::any::Any;
     fn equals(&self, other: &dyn NativeSequenceView<T>) -> bool;
-    #[cfg(feature = "rosidl-buffer")]
+    #[cfg(rosidl_buffer_bridge)]
     fn try_to_vec(&self) -> Result<Vec<T>, rosidl_runtime_rs::BufferError>;
 }
 
@@ -312,7 +312,7 @@ impl<T: SequenceAlloc + Clone + Debug + PartialEq + 'static> NativeSequenceView<
             .downcast_ref::<Self>()
             .is_some_and(|other| self == other)
     }
-    #[cfg(feature = "rosidl-buffer")]
+    #[cfg(rosidl_buffer_bridge)]
     fn try_to_vec(&self) -> Result<Vec<T>, rosidl_runtime_rs::BufferError> {
         self.try_to_vec()
     }
@@ -460,7 +460,7 @@ impl<'msg, T> DynamicBoundedSequence<'msg, T> {
     }
 
     /// Copies field contents to CPU memory.
-    #[cfg(feature = "rosidl-buffer")]
+    #[cfg(rosidl_buffer_bridge)]
     pub fn try_to_vec(&self) -> Result<Vec<T>, rosidl_runtime_rs::BufferError>
     where
         T: Clone,
