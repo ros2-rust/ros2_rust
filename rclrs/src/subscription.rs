@@ -268,7 +268,7 @@ impl<'a> SubscriptionOptions<'a> {
                 return Err(RclrsError::RclError {
                     code: crate::RclReturnCode::InvalidArgument,
                     msg: Some(crate::RclErrorMsg(
-                        "non-CPU buffer backends require rosidl-buffer".into(),
+                        "Non-CPU buffer backends require a runtime with buffer support".into(),
                     )),
                 });
             }
@@ -727,7 +727,7 @@ mod tests {
         assert_eq!(expected_qos.reliability, qos.reliability);
         assert_eq!(qos.reliability, QoSReliabilityPolicy::BestEffort);
 
-        #[cfg(feature = "rosidl-buffer")]
+        #[cfg(rosidl_buffer_bridge)]
         node.create_subscription(
             SubscriptionOptions {
                 topic: "test_subscription_cuda_buffer_backend",
