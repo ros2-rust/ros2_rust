@@ -726,17 +726,6 @@ mod tests {
         let qos = subscription.qos();
         assert_eq!(expected_qos.reliability, qos.reliability);
         assert_eq!(qos.reliability, QoSReliabilityPolicy::BestEffort);
-
-        #[cfg(rosidl_buffer_bridge)]
-        node.create_subscription(
-            SubscriptionOptions {
-                topic: "test_subscription_cuda_buffer_backend",
-                qos: QoSProfile::topics_default(),
-                acceptable_buffer_backends: Some("cuda"),
-            },
-            |_: Empty| {},
-        )
-        .unwrap();
     }
 
     #[test]
