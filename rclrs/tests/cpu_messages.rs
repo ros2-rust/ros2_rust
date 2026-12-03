@@ -46,19 +46,21 @@ fn accelerator_subscriptions_require_runtime_buffer_support() {
             options,
             |_, _| {},
         );
-        if rosidl_runtime_rs::BUFFER_SUPPORT_ENABLED {
-            assert!(typed.is_ok());
-            assert!(dynamic.is_ok());
-        } else {
-            for error in [typed.err().unwrap(), dynamic.err().unwrap()] {
-                assert!(matches!(
-                    error,
-                    rclrs::RclrsError::RclError {
-                        code: rclrs::RclReturnCode::InvalidArgument,
-                        ..
-                    }
-                ));
-            }
+        // rclrs rejects the request itself only when the runtime has no buffer support.
+        // With support the middleware decides, and it may refuse a backend that is not
+        // installed, so the outcome of the creation is not asserted there.
+        for result in [typed.map(drop), dynamic.map(drop)] {
+            let rejected_by_rclrs = matches!(
+                result,
+                Err(rclrs::RclrsError::RclError {
+                    code: rclrs::RclReturnCode::InvalidArgument,
+                    ..
+                })
+            );
+            assert_eq!(
+                rejected_by_rclrs,
+                !rosidl_runtime_rs::BUFFER_SUPPORT_ENABLED
+            );
         }
     }
     node.create_subscription::<Image, _>(

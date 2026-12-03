@@ -123,6 +123,10 @@ impl DynamicPublisherState {
         if message.metadata.message_type != self.metadata.message_type {
             return Err(DynamicMessageError::MessageTypeMismatch.into());
         }
+        #[cfg(rosidl_buffer_bridge)]
+        if has_plain_byte_sequence(message.structure()) {
+            copy_misplaced_opaque_storage(message.view_mut())?;
+        }
         let rcl_publisher = &mut *self.handle.rcl_publisher.lock().unwrap();
         unsafe {
             // SAFETY: The message type is guaranteed to match the publisher type by the type system.
@@ -136,6 +140,62 @@ impl DynamicPublisherState {
             .ok()
         }
     }
+}
+
+/// Whether a message of this structure has a `byte[]` field, which the typesupport
+/// serializes as plain bytes.
+#[cfg(rosidl_buffer_bridge)]
+fn has_plain_byte_sequence(structure: &super::MessageStructure) -> bool {
+    use super::{BaseType, ValueKind};
+    structure.fields.iter().any(|field| match &field.base_type {
+        BaseType::Octet | BaseType::Char => matches!(field.value_kind, ValueKind::Sequence),
+        BaseType::Message(nested) => has_plain_byte_sequence(nested),
+        _ => false,
+    })
+}
+
+/// Copies opaque storage in `byte[]` fields to CPU memory.
+///
+/// Such a field is a `Sequence<u8>`, so it can be assigned opaque storage, but the
+/// typesupport would send the memory of the backend object instead of the payload.
+#[cfg(rosidl_buffer_bridge)]
+fn copy_misplaced_opaque_storage(
+    message: super::DynamicMessageViewMut<'_>,
+) -> Result<(), rosidl_runtime_rs::BufferError> {
+    use super::{
+        ArrayValueMut, BoundedSequenceValueMut, DynamicMessageViewMut, SequenceValueMut,
+        SimpleValueMut, ValueMut,
+    };
+    let copy_elements = |elements: &mut [DynamicMessageViewMut<'_>]| {
+        elements.iter_mut().try_for_each(|element| {
+            copy_misplaced_opaque_storage(DynamicMessageViewMut {
+                structure: element.structure,
+                storage: &mut *element.storage,
+            })
+        })
+    };
+    for (_, value) in message.iter_mut() {
+        match value {
+            ValueMut::Sequence(
+                SequenceValueMut::OctetSequence(bytes) | SequenceValueMut::CharSequence(bytes),
+            ) if bytes.is_rosidl_buffer() => {
+                rosidl_runtime_rs::native::ffi::warn_misplaced_opaque_storage();
+                *bytes = std::mem::take(bytes).try_into_cpu()?;
+            }
+            ValueMut::Simple(SimpleValueMut::Message(nested)) => {
+                copy_misplaced_opaque_storage(nested)?
+            }
+            ValueMut::Array(ArrayValueMut::MessageArray(mut nested)) => copy_elements(&mut nested)?,
+            ValueMut::Sequence(SequenceValueMut::MessageSequence(mut nested)) => {
+                copy_elements(nested.as_mut_slice())?
+            }
+            ValueMut::BoundedSequence(BoundedSequenceValueMut::MessageBoundedSequence(
+                mut nested,
+            )) => copy_elements(nested.as_mut_slice())?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

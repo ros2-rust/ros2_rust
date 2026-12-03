@@ -433,14 +433,10 @@ impl DynamicMessage {
     }
 
     /// Converts a statically typed RMW-native message into a `DynamicMessage`.
-    pub fn convert_from_rmw_message<T>(msg: T) -> Result<Self, DynamicMessageError>
+    pub fn convert_from_rmw_message<T>(mut msg: T) -> Result<Self, DynamicMessageError>
     where
         T: RmwMessage,
     {
-        // A dynamic publisher hands the storage to the middleware as it is, so opaque
-        // storage must not stay in a field the typesupport serializes as plain bytes.
-        let mut msg =
-            rosidl_runtime_rs::prepare_rmw_message::<T>(std::borrow::Cow::Owned(msg)).into_owned();
         let message_type = MessageTypeName::try_from(<T as RmwMessage>::TYPE_NAME)?;
         let mut dyn_msg = Self::new(message_type)?;
         let align = std::mem::align_of::<T>();
