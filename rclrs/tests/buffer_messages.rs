@@ -8,8 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rclrs::{Context, CreateBasicExecutor, SpinOptions};
-use ros_env::{rcl_interfaces, sensor_msgs};
+use rclrs::{Context, CreateBasicExecutor, MessageIDL, SpinOptions};
+use ros_env::{rcl_interfaces, sensor_msgs, test_msgs};
 
 #[test]
 fn one_cpu_publication_reaches_both_representations() {
@@ -202,4 +202,67 @@ fn cpu_and_buffer_clients_receive_buffer_action_feedback_and_results() {
     assert_eq!(cpu_result.sequence, [1, 1, 2, 3, 5]);
     assert_eq!(buffer_feedback.sequence, [1, 1, 2]);
     assert_eq!(buffer_result.sequence, [1, 1, 2, 3, 5]);
+}
+
+/// Publishes an RMW-native message and returns what a CPU subscription receives.
+fn publish_and_receive<T: MessageIDL>(name: &str, message: T::RmwMsg) -> T {
+    let mut executor = Context::default().create_basic_executor();
+    let node = executor.create_node(name).unwrap();
+    let topic = format!("{name}_{}", std::process::id());
+    let received = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&received);
+    let _subscription = node
+        .create_subscription::<T, _>(&topic, move |message: T| {
+            *slot.lock().unwrap() = Some(message);
+        })
+        .unwrap();
+    let publisher = node.create_publisher::<T::RmwMsg>(&topic).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while publisher.get_subscription_count().unwrap() < 1 {
+        assert!(Instant::now() < deadline, "subscriber discovery timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    publisher.publish(message).unwrap();
+    loop {
+        let errors = executor.spin(SpinOptions::spin_once().timeout(Duration::from_millis(20)));
+        assert!(
+            errors.iter().all(rclrs::RclrsError::is_timeout),
+            "{errors:?}"
+        );
+        if let Some(message) = received.lock().unwrap().take() {
+            return message;
+        }
+        assert!(Instant::now() < deadline, "the publication did not arrive");
+    }
+}
+
+/// The native typesupport carries opaque storage only in unbounded `uint8[]` fields and
+/// reads every other byte sequence as plain bytes. All of them are `Sequence<u8>` in an
+/// RMW-native message, so safe code can move opaque storage into the other fields. Its
+/// payload must still be what arrives.
+#[test]
+fn opaque_storage_in_plain_byte_fields_is_sent_as_its_payload() {
+    use rosidl_buffer_rs::{native, BoundedBuffer};
+    use test_msgs::msg;
+
+    let opaque =
+        |values: &[u8]| native::into_buffer(native::ffi::create_cpu(values).unwrap()).unwrap();
+
+    let payload: Vec<u8> = (1..=64).collect();
+    let unbounded = msg::rmw::UnboundedSequences {
+        byte_values: opaque(&payload).into_sequence(),
+        ..Default::default()
+    };
+    assert!(unbounded.byte_values.is_rosidl_buffer());
+    let received: msg::UnboundedSequences = publish_and_receive("opaque_byte_field", unbounded);
+    assert_eq!(received.byte_values, payload);
+
+    let bounded: BoundedBuffer<u8, 3> = opaque(&[7, 8, 9]).try_into().unwrap();
+    let bounded = msg::rmw::BoundedSequences {
+        uint8_values: bounded.into_sequence().into(),
+        ..Default::default()
+    };
+    assert!(bounded.uint8_values.is_rosidl_buffer());
+    let received: msg::BoundedSequences = publish_and_receive("opaque_bounded_field", bounded);
+    assert_eq!(received.uint8_values.as_slice(), [7, 8, 9]);
 }
