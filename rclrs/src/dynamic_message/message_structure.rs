@@ -324,7 +324,7 @@ impl MessageFieldInfo {
                     mem::size_of::<rosidl_runtime_rs::Sequence<rosidl_runtime_rs::WString>>()
                 }
                 BaseType::Message(_) => mem::size_of::<TypeErasedSequence>(),
-                _ => mem::size_of::<rosidl_runtime_rs::PrimitiveSequence<u8>>(),
+                _ => mem::size_of::<rosidl_runtime_rs::Sequence<u8>>(),
             }),
         }
     }

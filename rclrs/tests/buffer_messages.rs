@@ -73,25 +73,25 @@ fn one_cpu_publication_reaches_both_representations() {
 
 #[test]
 fn cpu_client_receives_buffer_service_response() {
-    use rcl_interfaces::{msg, srv};
+    use rcl_interfaces::srv;
+    use rosidl_runtime_rs::native;
     let mut executor = Context::default().create_basic_executor();
     let node = executor.create_node("portable_service_test").unwrap();
     let name = format!("portable_service_cpu_{}", std::process::id());
     let _service = node
-        .create_service::<srv::buffer::GetParameters, _>(
+        .create_service::<srv::buffer::GetParameterTypes, _>(
             &name,
-            move |request: srv::buffer::GetParameters_Request| {
+            move |request: srv::buffer::GetParameterTypes_Request| {
                 assert_eq!(request.names, vec!["pixels"]);
-                srv::buffer::GetParameters_Response {
-                    values: vec![msg::buffer::ParameterValue {
-                        byte_array_value: vec![13, 17, 23].into(),
-                        ..Default::default()
-                    }],
-                }
+                // `types` is a `uint8[]` field, so it can hold a native buffer.
+                let types =
+                    native::into_buffer(native::ffi::create_cpu(&[13, 17, 23]).unwrap()).unwrap();
+                assert!(types.as_slice().is_none());
+                srv::buffer::GetParameterTypes_Response { types }
             },
         )
         .unwrap();
-    let client = node.create_client::<srv::GetParameters>(&name).unwrap();
+    let client = node.create_client::<srv::GetParameterTypes>(&name).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while !client.service_is_ready().unwrap() {
         assert!(Instant::now() < deadline, "service discovery timed out");
@@ -101,11 +101,11 @@ fn cpu_client_receives_buffer_service_response() {
     let output = Arc::clone(&received);
     let _call = client
         .call_then(
-            srv::GetParameters_Request {
+            srv::GetParameterTypes_Request {
                 names: vec!["pixels".into()],
             },
-            move |response: srv::GetParameters_Response| {
-                *output.lock().unwrap() = Some(response.values[0].byte_array_value.clone());
+            move |response: srv::GetParameterTypes_Response| {
+                *output.lock().unwrap() = Some(response.types);
             },
         )
         .unwrap();
@@ -124,7 +124,7 @@ fn cpu_client_receives_buffer_service_response() {
 }
 
 #[test]
-fn cpu_and_buffer_clients_receive_buffer_action_feedback_and_results() {
+fn buffer_representation_of_an_action_works_with_both_client_representations() {
     use rclrs::GoalStatusCode;
     use ros_env::example_interfaces::action;
 
@@ -158,7 +158,8 @@ fn cpu_and_buffer_clients_receive_buffer_action_feedback_and_results() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Fibonacci's int32 sequences remain CPU-backed in both representations.
+    // No installed action has a `uint8[]` field, so no `Buffer` field moves here.
+    // Fibonacci's int32 sequences are CPU-backed in both representations.
     let cpu_request = cpu_client.request_goal(action::Fibonacci_Goal { order: 5 });
     let buffer_request = buffer_client.request_goal(action::buffer::Fibonacci_Goal { order: 5 });
     let response = executor.commands().run(async move {
@@ -247,7 +248,7 @@ fn wait_for_subscriber(subscription_count: impl Fn() -> usize) {
 #[test]
 fn opaque_storage_in_a_byte_field_is_sent_as_its_payload() {
     use rclrs::{DynamicMessage, SequenceValueMut, ValueMut};
-    use rosidl_buffer_rs::native;
+    use rosidl_runtime_rs::native;
     use test_msgs::msg;
 
     let payload: Vec<u8> = (1..=64).collect();
