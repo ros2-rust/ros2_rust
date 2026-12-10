@@ -220,6 +220,13 @@ impl Error for RclrsError {
     }
 }
 
+/// First value of the action return codes. `rcl` moved them from 2XXX to 4XXX in
+/// Kilted, where they stopped sharing a range with the event codes.
+#[cfg(any(ros_distro = "humble", ros_distro = "jazzy"))]
+const ACTION_RET_BASE: i32 = 2000;
+#[cfg(not(any(ros_distro = "humble", ros_distro = "jazzy")))]
+const ACTION_RET_BASE: i32 = 4000;
+
 /// Return codes of `rcl` functions.
 ///
 /// This type corresponds to `rcl_ret_t`.
@@ -310,26 +317,26 @@ pub enum RclReturnCode {
     EventInvalid = 2000,
     /// Failed to take an event from the event handle
     EventTakeFailed = 2001,
-    // ====== 2XXX: action-specific errors ======
+    // ====== action-specific errors: 2XXX up to Jazzy, 4XXX from Kilted ======
     /// Action name does not pass validation
     // TODO(nwn): Consult with upstream about this reused error code.
     // ActionNameInvalid = 2000,
     /// Action goal accepted
-    ActionGoalAccepted = 2100,
+    ActionGoalAccepted = ACTION_RET_BASE + 100,
     /// Action goal rejected
-    ActionGoalRejected = 2101,
+    ActionGoalRejected = ACTION_RET_BASE + 101,
     /// Action client is invalid
-    ActionClientInvalid = 2102,
+    ActionClientInvalid = ACTION_RET_BASE + 102,
     /// Action client failed to take response
-    ActionClientTakeFailed = 2103,
+    ActionClientTakeFailed = ACTION_RET_BASE + 103,
     /// Action server is invalid
-    ActionServerInvalid = 2200,
+    ActionServerInvalid = ACTION_RET_BASE + 200,
     /// Action server failed to take request
-    ActionServerTakeFailed = 2201,
+    ActionServerTakeFailed = ACTION_RET_BASE + 201,
     /// Action goal handle invalid
-    ActionGoalHandleInvalid = 2300,
+    ActionGoalHandleInvalid = ACTION_RET_BASE + 300,
     /// Action invalid event
-    ActionGoalEventInvalid = 2301,
+    ActionGoalEventInvalid = ACTION_RET_BASE + 301,
     // ====== 30XX: lifecycle-specific errors ======
     /// `rcl_lifecycle` state registered
     LifecycleStateRegistered = 3000,
@@ -651,6 +658,15 @@ impl<T> TakeFailedAsNone for Result<T, RclrsError> {
 
                 return Err(err);
             }
+        }
+    }
+}
+
+impl From<rosidl_runtime_rs::BufferError> for RclrsError {
+    fn from(error: rosidl_runtime_rs::BufferError) -> Self {
+        Self::RclError {
+            code: RclReturnCode::Error,
+            msg: Some(RclErrorMsg(error.to_string())),
         }
     }
 }

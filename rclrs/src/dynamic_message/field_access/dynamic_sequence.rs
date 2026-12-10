@@ -100,6 +100,14 @@ pub trait InnerSequence<T: PartialEq>: PartialEq {
     fn as_mut_slice(&mut self) -> &mut [T];
     // "Unchecked" means that it doesn't know about the upper bound of the sequence.
     fn resize_unchecked(&mut self, resize_function: ResizeFunction, len: usize);
+
+    /// Format elements or backend metadata.
+    fn fmt_sequence(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+    where
+        T: Debug,
+    {
+        self.as_slice().fmt(f)
+    }
 }
 
 #[doc(hidden)]
@@ -147,6 +155,13 @@ where
     fn as_mut_slice(&mut self) -> &mut [T] {
         // self.as_mut_slice() would call this trait method itself
         Sequence::as_mut_slice(self)
+    }
+
+    fn fmt_sequence(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result
+    where
+        T: Debug,
+    {
+        Debug::fmt(&**self, f)
     }
 
     /// This will fini all messages in the sequence and re-initialize it from scratch.
@@ -413,7 +428,7 @@ where
     T: DynamicSequenceElementMut<'msg>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-        self.sequence.as_slice().fmt(f)
+        self.sequence.fmt_sequence(f)
     }
 }
 
