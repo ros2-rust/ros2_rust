@@ -30,14 +30,6 @@ fn main() {
     );
     let ros_distro = get_ros_distro();
     println!("cargo:rustc-cfg=ros_distro=\"{ros_distro}\"");
-    // Like rosidl_runtime_rs, ignore the `rosidl-buffer` feature on distros
-    // without buffer support, so it stays additive.
-    println!("cargo:rustc-check-cfg=cfg(rosidl_buffer_bridge)");
-    if env::var_os("CARGO_FEATURE_ROSIDL_BUFFER").is_some()
-        && !matches!(ros_distro.as_str(), "humble" | "jazzy" | "kilted")
-    {
-        println!("cargo:rustc-cfg=rosidl_buffer_bridge");
-    }
     println!("cargo:rerun-if-env-changed={ROS_DISTRO}");
 
     let ament_prefix_paths = get_search_paths().unwrap_or_default();

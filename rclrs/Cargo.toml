@@ -35,9 +35,7 @@ async-std = "1.13"
 # Needed for dynamic messages
 libloading = "0.8"
 
-# Replace this Git pin with a crates.io version once a compatible
-# release includes https://github.com/ros2-rust/ros-env/pull/16.
-ros-env = { version = "0.3", git = "https://github.com/yuanknv/ros-env.git", rev = "404f6074213e1eab3c1ff59b2909fd62282f22ed" }
+ros-env = "0.3"
 
 # Needed for the Message trait, among others
 rosidl_runtime_rs = "0.7"
@@ -74,7 +72,6 @@ ament_rs = "0.3"
 
 [features]
 default = []
-rosidl-buffer = ["rosidl_runtime_rs/rosidl-buffer", "ros-env/rosidl-buffer"]
 serde = ["dep:serde", "dep:serde-big-array", "rosidl_runtime_rs/serde", "ros-env/serde"]
 # This feature is solely for the purpose of being able to generate documetation without a ROS installation
 # The only intended usage of this feature is for docs.rs builders to work, and is not intended to be used by end users

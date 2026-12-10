@@ -1,8 +1,9 @@
 // Copyright 2026 Open Source Robotics Foundation, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(rosidl_buffer_bridge)]
-
+// These tests exist only where the runtime has buffer support, which the runtime
+// decides from the ROS installation.
+rosidl_runtime_rs::cfg_buffer! {
 use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -84,8 +85,7 @@ fn cpu_client_receives_buffer_service_response() {
             move |request: srv::buffer::GetParameterTypes_Request| {
                 assert_eq!(request.names, vec!["pixels"]);
                 // `types` is a `uint8[]` field, so it can hold a native buffer.
-                let types =
-                    native::into_buffer(native::ffi::create_cpu(&[13, 17, 23]).unwrap()).unwrap();
+                let types = native::create_cpu(&[13, 17, 23]).unwrap();
                 assert!(types.as_slice().is_none());
                 srv::buffer::GetParameterTypes_Response { types }
             },
@@ -252,11 +252,7 @@ fn opaque_storage_in_a_byte_field_is_sent_as_its_payload() {
     use test_msgs::msg;
 
     let payload: Vec<u8> = (1..=64).collect();
-    let opaque = || {
-        native::into_buffer(native::ffi::create_cpu(&payload).unwrap())
-            .unwrap()
-            .into_sequence()
-    };
+    let opaque = || native::create_cpu(&payload).unwrap().into_sequence();
 
     let received: msg::UnboundedSequences = receive("opaque_byte_field", |node, topic| {
         let message = msg::rmw::UnboundedSequences {
@@ -290,4 +286,5 @@ fn opaque_storage_in_a_byte_field_is_sent_as_its_payload() {
         publisher
     });
     assert_eq!(received.byte_values, payload);
+}
 }

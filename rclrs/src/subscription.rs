@@ -248,7 +248,7 @@ pub struct SubscriptionOptions<'a> {
     ///
     /// `None`, an empty string, or `"cpu"` selects CPU buffers. `"any"` accepts
     /// every installed backend. A comma-separated list selects specific backends.
-    /// Non-CPU backends require the runtime's `rosidl-buffer` feature.
+    /// Non-CPU backends require a ROS distribution with buffer support.
     pub acceptable_buffer_backends: Option<&'a str>,
 }
 
@@ -305,8 +305,8 @@ impl<'a> SubscriptionOptions<'a> {
 
     /// Sets the Buffer backends accepted by this subscription.
     ///
-    /// Subscription creation rejects non-CPU backends unless the runtime's
-    /// `rosidl-buffer` feature is enabled.
+    /// Subscription creation rejects non-CPU backends on a ROS distribution
+    /// without buffer support.
     pub fn acceptable_buffer_backends(mut self, backends: &'a str) -> Self {
         self.acceptable_buffer_backends = Some(backends);
         self

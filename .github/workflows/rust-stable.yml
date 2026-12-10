@@ -144,15 +144,6 @@ jobs:
         cd -
         done
 
-    # Lyrical and newer ship rosidl_buffer, so the feature compiles the buffer bridge there.
-    # Older distributions ignore the feature; the same command covers that path.
-    - name: Run rclrs tests with the rosidl-buffer feature
-      run: |
-        cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        . install/setup.sh
-        cd "$(colcon list --packages-select rclrs --paths-only)"
-        cargo test -F default,serde,rosidl-buffer
-
     - name: Rustdoc check
       run: |
         cd ${{ steps.build.outputs.ros-workspace-directory-name }}

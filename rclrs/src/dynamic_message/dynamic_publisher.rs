@@ -123,7 +123,6 @@ impl DynamicPublisherState {
         if message.metadata.message_type != self.metadata.message_type {
             return Err(DynamicMessageError::MessageTypeMismatch.into());
         }
-        #[cfg(rosidl_buffer_bridge)]
         if has_plain_byte_sequence(message.structure()) {
             copy_misplaced_opaque_storage(message.view_mut())?;
         }
@@ -144,7 +143,6 @@ impl DynamicPublisherState {
 
 /// Whether a message of this structure has a `byte[]` field, which the typesupport
 /// serializes as plain bytes.
-#[cfg(rosidl_buffer_bridge)]
 fn has_plain_byte_sequence(structure: &super::MessageStructure) -> bool {
     use super::{BaseType, ValueKind};
     structure.fields.iter().any(|field| match &field.base_type {
@@ -158,7 +156,6 @@ fn has_plain_byte_sequence(structure: &super::MessageStructure) -> bool {
 ///
 /// Such a field is a `Sequence<u8>`, so it can be assigned opaque storage, but the
 /// typesupport would send the memory of the backend object instead of the payload.
-#[cfg(rosidl_buffer_bridge)]
 fn copy_misplaced_opaque_storage(
     message: super::DynamicMessageViewMut<'_>,
 ) -> Result<(), rosidl_runtime_rs::BufferError> {
@@ -178,10 +175,7 @@ fn copy_misplaced_opaque_storage(
         match value {
             ValueMut::Sequence(
                 SequenceValueMut::OctetSequence(bytes) | SequenceValueMut::CharSequence(bytes),
-            ) if bytes.is_rosidl_buffer() => {
-                rosidl_runtime_rs::native::ffi::warn_misplaced_opaque_storage();
-                *bytes = std::mem::take(bytes).try_into_cpu()?;
-            }
+            ) => bytes.materialize_misplaced_storage()?,
             ValueMut::Simple(SimpleValueMut::Message(nested)) => {
                 copy_misplaced_opaque_storage(nested)?
             }
