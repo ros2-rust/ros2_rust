@@ -48,6 +48,7 @@ fn bounded_primitive_fields_preserve_contents_when_reset_exceeds_bound() {
     };
     let values: DynamicBoundedSequence<'_, u8> = values;
     assert_eq!(values.as_slice(), &[10, 20, 30]);
+    // The view must stay usable inside `catch_unwind`, by reference and by value.
     assert_eq!(
         std::panic::catch_unwind(|| values.as_slice().len()).unwrap(),
         3

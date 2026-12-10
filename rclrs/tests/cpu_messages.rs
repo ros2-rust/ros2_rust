@@ -37,7 +37,7 @@ fn accelerator_subscriptions_require_runtime_buffer_support() {
     use rclrs::{Context, CreateBasicExecutor, SubscriptionOptions};
 
     let executor = Context::default().create_basic_executor();
-    let node = executor.create_node("buffer_feature_gate_test").unwrap();
+    let node = executor.create_node("backend_selection_test").unwrap();
     for backends in ["cuda", "any", "cpu,cuda"] {
         let options = SubscriptionOptions::new("image").acceptable_buffer_backends(backends);
         let typed = node.create_subscription::<Image, _>(options.clone(), |_: Image| {});

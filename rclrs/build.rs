@@ -28,8 +28,7 @@ fn main() {
         "cargo:rustc-check-cfg=cfg(ros_distro, values(\"{}\"))",
         KNOWN_DISTROS.join("\", \"")
     );
-    let ros_distro = get_ros_distro();
-    println!("cargo:rustc-cfg=ros_distro=\"{ros_distro}\"");
+    println!("cargo:rustc-cfg=ros_distro=\"{}\"", get_ros_distro());
     println!("cargo:rerun-if-env-changed={ROS_DISTRO}");
 
     let ament_prefix_paths = get_search_paths().unwrap_or_default();
