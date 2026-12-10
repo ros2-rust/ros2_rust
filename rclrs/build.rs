@@ -1,4 +1,4 @@
-use ament_rs::search_paths::get_search_paths;
+use ament_rs::{search_paths::get_search_paths, AMENT_PREFIX_PATH_ENV_VAR};
 use std::{env, path::PathBuf};
 
 const ROS_DISTRO: &str = "ROS_DISTRO";
@@ -28,11 +28,12 @@ fn main() {
         "cargo:rustc-check-cfg=cfg(ros_distro, values(\"{}\"))",
         KNOWN_DISTROS.join("\", \"")
     );
-    let ros_distro = get_ros_distro();
-    println!("cargo:rustc-cfg=ros_distro=\"{ros_distro}\"");
+    println!("cargo:rustc-cfg=ros_distro=\"{}\"", get_ros_distro());
     println!("cargo:rerun-if-env-changed={ROS_DISTRO}");
 
     let ament_prefix_paths = get_search_paths().unwrap_or_default();
+
+    println!("cargo:rerun-if-env-changed={AMENT_PREFIX_PATH_ENV_VAR}");
 
     for ament_prefix_path in &ament_prefix_paths {
         // Link the native libraries
