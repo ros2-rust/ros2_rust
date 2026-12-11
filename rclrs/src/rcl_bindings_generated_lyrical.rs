@@ -8393,6 +8393,13 @@ unsafe extern "C" {
         user_data: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
 }
+unsafe extern "C" {
+    pub fn rcl_timer_set_on_schedule_change_callback(
+        timer: *const rcl_timer_t,
+        on_schedule_change_callback: rcl_event_callback_t,
+        user_data: *const ::std::os::raw::c_void,
+    ) -> rcl_ret_t;
+}
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum rcl_publisher_event_type_e {
