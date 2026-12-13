@@ -2,22 +2,29 @@ name: Rust Windows
 
 on:
   push:
-    branches: [ main ]
   pull_request:
-    branches: [ main ]
   schedule:
     # Run the CI at 02:22 UTC every Tuesday
     # We pick an arbitrary time outside of most of the world's work hours
     # to minimize the likelihood of running alongside a heavy workload.
     - cron: '22 2 * * 2'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
+# Cancel superseded runs, except on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
+    # ros2-rust/ros2_rust tests pull requests and main, forks test every push.
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     # NOTE(esteve): Pin to the VS 2022 image until the Windows ROS build tooling supports VS 18.
     runs-on: windows-2022
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
