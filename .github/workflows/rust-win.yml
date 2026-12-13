@@ -26,7 +26,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ilammy/msvc-dev-cmd@v1.4.1
 
@@ -40,7 +40,7 @@ jobs:
         run: irm https://raw.githubusercontent.com/ros2/ros2/refs/heads/rolling/pixi.toml -OutFile C:\pixi_ws\pixi.toml
 
       - name: Setup Pixi environment with ROS 2 toml file
-        uses: prefix-dev/setup-pixi@v0.8.1
+        uses: prefix-dev/setup-pixi@v0.11.3
         with:
           manifest-path: C:/pixi_ws/pixi.toml
 

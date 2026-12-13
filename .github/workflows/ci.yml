@@ -24,7 +24,7 @@ jobs:
     if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@nightly
       with:
         components: rustfmt
@@ -39,7 +39,7 @@ jobs:
       RUSTFLAGS: --cfg ros_distro="humble"
       RUSTDOCFLAGS: --cfg ros_distro="humble"
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable
     - name: Document with the ROS shim
       run: cargo doc --no-deps -p rclrs --features rclrs/use_ros_shim
@@ -89,7 +89,7 @@ jobs:
     container:
       image: ${{ matrix.docker_image }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Search packages in this repository
       id: list_packages
