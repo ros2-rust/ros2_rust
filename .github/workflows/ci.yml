@@ -1,22 +1,57 @@
-name: Rust Stable
+name: CI
 
 on:
   push:
-    branches: [ main ]
   pull_request:
-    branches: [ main ]
   schedule:
     # Run the CI at 02:22 UTC every Tuesday
     # We pick an arbitrary time outside of most of the world's work hours
     # to minimize the likelihood of running alongside a heavy workload.
     - cron: '22 2 * * 2'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
+# Cancel superseded runs, except on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# ros2-rust/ros2_rust tests pull requests and main, forks test every push.
 jobs:
+  fmt:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@nightly
+      with:
+        components: rustfmt
+    - name: Check formatting
+      run: cargo +nightly fmt --all --check
+
+  # Without ROS, the way docs.rs and release-plz build the crate.
+  shim:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: --cfg ros_distro="humble"
+      RUSTDOCFLAGS: --cfg ros_distro="humble"
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Document with the ROS shim
+      run: cargo doc --no-deps -p rclrs --features rclrs/use_ros_shim
+    - name: Check that there is exactly one rosidl_runtime_rs
+      run: |
+        # Exits non-zero if multiple versions of rosidl_runtime_rs are in the graph.
+        cargo tree --workspace -i rosidl_runtime_rs -e normal,build --depth 0
+
   build:
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     strategy:
+      fail-fast: false
       matrix:
         ros_distribution:
           - humble
@@ -24,6 +59,9 @@ jobs:
           - kilted
           - lyrical
           - rolling
+        rust_toolchain:
+          - "1.85"
+          - stable
         include:
           # Humble Hawksbill (May 2022 - May 2027)
           - docker_image: rostooling/setup-ros-docker:ubuntu-jammy-ros-humble-ros-base-latest
@@ -45,6 +83,7 @@ jobs:
           - docker_image: rostooling/setup-ros-docker:ubuntu-resolute-ros-rolling-ros-base-latest
             ros_distribution: rolling
             ros_version: 2
+    name: build (${{ matrix.ros_distribution }}, ${{ matrix.rust_toolchain }})
     runs-on: ubuntu-latest
     continue-on-error: ${{ matrix.ros_distribution == 'rolling' }}
     container:
@@ -75,9 +114,10 @@ jobs:
         sudo apt-get dist-upgrade -y
 
     - name: Setup Rust
-      uses: dtolnay/rust-toolchain@stable
+      uses: dtolnay/rust-toolchain@master
       with:
-        components: clippy, rustfmt
+        toolchain: ${{ matrix.rust_toolchain }}
+        components: ${{ matrix.rust_toolchain == 'stable' && 'clippy' || '' }}
 
     # Colcon can not be run in a venv which is required from Ubuntu Noble on
     # Removing the externally managed file
@@ -95,24 +135,20 @@ jobs:
         sudo apt-get update
         sudo apt-get install -y ros-rolling-ament-cmake-mypy
 
-    - name: Check formatting of Rust packages
-      run: |
-        for path in $(colcon list | awk '$3 == "(ament_cargo)" { print $2 }'); do
-        cd $path
-        rustup toolchain install nightly
-        cargo +nightly fmt -- --check
-        cd -
-        done
-
-    - name: Build and test
+    # Skip colcon test: colcon-cargo unconditionally invokes `cargo fmt --check`
+    # with the job's toolchain, which would conflict across 1.85, stable, and
+    # the nightly fmt job. Run cargo test directly below instead.
+    - name: Build
       id: build
       uses: ros-tooling/action-ros-ci@v0.4
       with:
         package-name: ${{ steps.list_packages.outputs.package_list }}
         target-ros2-distro: ${{ matrix.ros_distribution }}
         vcs-repo-file-url: ros2_rust_${{ matrix.ros_distribution }}.repos
+        skip-tests: true
 
     - name: Run clippy on Rust packages
+      if: matrix.rust_toolchain == 'stable'
       run: |
         cd ${{ steps.build.outputs.ros-workspace-directory-name }}
         . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
@@ -128,21 +164,11 @@ jobs:
         cd -
         done
 
-    - name: Run cargo test on Rust packages
+    - name: Run cargo test
       run: |
-        cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        . install/setup.sh
-        for path in $(colcon list | awk '$3 == "(ament_cargo)" && $1 != "examples_rclrs_minimal_pub_sub" && $1 != "examples_rclrs_minimal_client_service" && $1 != "rust_pubsub" { print $2 }'); do
-        cd $path
-        echo "Running cargo test in $path"
-        # Run cargo test for all features except use_ros_shim (needed for docs.rs)
-        if [ "$(basename $path)" = "rclrs" ]; then
-          cargo test -F default,serde
-        else
-          cargo test --all-features
-        fi
-        cd -
-        done
+        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
+        # Never use --all-features, it would turn on use_ros_shim.
+        cargo test --features rclrs/serde
 
     - name: Rustdoc check
       run: |
