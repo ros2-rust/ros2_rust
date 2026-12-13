@@ -1,4 +1,6 @@
 [workspace]
+# Publish only when a release PR is merged.
+release_always = false
 
 [[package]]
 name = "rclrs"
