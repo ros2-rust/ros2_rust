@@ -131,8 +131,6 @@ impl Context {
         args: impl IntoIterator<Item = String>,
         options: InitOptions,
     ) -> Result<Self, RclrsError> {
-        // SAFETY: Getting a zero-initialized value is always safe
-        let mut rcl_context = unsafe { rcl_get_zero_initialized_context() };
         let cstring_args: Vec<CString> = args
             .into_iter()
             .map(|arg| {
@@ -144,18 +142,28 @@ impl Context {
             .collect::<Result<_, _>>()?;
         // Vector of pointers into cstring_args
         let c_args: Vec<*const c_char> = cstring_args.iter().map(|arg| arg.as_ptr()).collect();
-        unsafe {
-            // SAFETY: No preconditions for this function.
-            let allocator = rcutils_get_default_allocator();
-            let mut rcl_init_options = options.into_rcl(allocator)?;
-            // SAFETY:
-            // * This function does not store the ephemeral init_options and c_args pointers.
-            // * Passing in a zero-initialized rcl_context is mandatory.
-            // * The entity lifecycle mutex is locked to protect against the risk of global variables
-            //   in the rmw implementation being unsafely modified during initialization.
-            let ret = {
-                let _lifecycle_lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
-                rcl_init(
+
+        let (rcl_context, init_ret, fini_ret) = {
+            // Hold `ENTITY_LIFECYCLE_MUTEX` for the entire sequence because:
+            // * `rcl_init_options_init`, `rcl_init`, and `rcl_init_options_fini` are
+            //   documented as not thread-safe and touch unsynchronized global state in
+            //   `rmw_implementation` (lazy RMW library loading and `prefetch_symbols`)
+            //   and RMW implementations.
+            // * `rcl_get_zero_initialized_context` mutates a function-local `static`
+            //   on ROS 2 Humble and Jazzy (fixed upstream in ros2/rcl#1188), and is
+            //   also called by `rcl_context_fini` under `ENTITY_LIFECYCLE_MUTEX`.
+            let _lifecycle_lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+            unsafe {
+                // SAFETY: No preconditions for `rcutils_get_default_allocator`.
+                let allocator = rcutils_get_default_allocator();
+                // SAFETY: `ENTITY_LIFECYCLE_MUTEX` is held and `allocator` is valid.
+                // Early `?` is safe here because `rcl_context` has not been created yet.
+                let mut rcl_init_options = options.into_rcl(allocator)?;
+                let mut rcl_context = rcl_get_zero_initialized_context();
+                // SAFETY:
+                // * This function does not store the ephemeral init_options and c_args pointers.
+                // * Passing in a zero-initialized rcl_context is mandatory.
+                let init_ret = rcl_init(
                     c_args.len() as i32,
                     if c_args.is_empty() {
                         std::ptr::null()
@@ -165,18 +173,23 @@ impl Context {
                     &rcl_init_options,
                     &mut rcl_context,
                 )
-                .ok()
-            };
-            // SAFETY: It's safe to pass in an initialized object.
-            // Early return will not leak memory, because this is the last fini function.
-            rcl_init_options_fini(&mut rcl_init_options).ok()?;
-            // Move the check after the last fini()
-            ret?;
-        }
+                .ok();
+                // SAFETY: `rcl_init_options` was successfully initialized above.
+                // Always finalize before checking `init_ret` so we don't leak on failure.
+                let fini_ret = rcl_init_options_fini(&mut rcl_init_options).ok();
+                // Return both results instead of using `?` while `_lifecycle_lock` is held:
+                // if `rcl_init` succeeded and we returned early here, `rcl_context`'s `Drop`
+                // impl would try to re-lock `ENTITY_LIFECYCLE_MUTEX` and self-deadlock.
+                (rcl_context, init_ret, fini_ret)
+            }
+        };
+        init_ret?;
+        fini_ret?;
 
         // TODO: "Auto set-up logging" is forced but should be configurable as per rclcpp and rclpy
         // SAFETY: We created this context a moment ago and verified that it is valid.
-        // No other conditions are needed.
+        // `ENTITY_LIFECYCLE_MUTEX` must not be held here because `LoggingLifecycle::configure`
+        // locks it internally.
         let logging = unsafe { LoggingLifecycle::configure(&rcl_context)? };
 
         Ok(Self {
@@ -273,11 +286,19 @@ impl InitOptions {
         self.domain_id
     }
 
-    fn into_rcl(self, allocator: rcutils_allocator_s) -> Result<rcl_init_options_t, RclrsError> {
+    /// # Safety
+    ///
+    /// * The caller must hold [`ENTITY_LIFECYCLE_MUTEX`].
+    /// * `allocator` must be a valid `rcutils_allocator_t`.
+    unsafe fn into_rcl(
+        self,
+        allocator: rcutils_allocator_s,
+    ) -> Result<rcl_init_options_t, RclrsError> {
         unsafe {
             // SAFETY: Getting a zero-initialized value is always safe.
             let mut rcl_init_options = rcl_get_zero_initialized_init_options();
-            // SAFETY: Passing in a zero-initialized value is expected.
+            // SAFETY: Passing in a zero-initialized value is expected, and the caller
+            // guarantees `ENTITY_LIFECYCLE_MUTEX` is held and `allocator` is valid.
             // In the case where this returns not ok, there's nothing to clean up.
             rcl_init_options_init(&mut rcl_init_options, allocator).ok()?;
 
