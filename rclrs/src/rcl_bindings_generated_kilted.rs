@@ -7568,33 +7568,6 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn rmw_get_default_publisher_options() -> rmw_publisher_options_t;
 }
-unsafe extern "C" {
-    pub static rmw_qos_profile_sensor_data: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_parameters: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_services_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_parameter_events: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_rosout_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_system_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_best_available: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_unknown: rmw_qos_profile_t;
-}
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum rmw_qos_compatibility_type_e {
@@ -8919,9 +8892,6 @@ unsafe extern "C" {
     ) -> rcl_ret_t;
 }
 unsafe extern "C" {
-    pub static rcl_action_qos_profile_status_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
     pub fn rcl_action_get_client_names_and_types_by_node(
         node: *const rcl_node_t,
         allocator: *mut rcl_allocator_t,
@@ -9080,9 +9050,6 @@ unsafe extern "C" {
 }
 pub type rcl_error_state_t = rcutils_error_state_t;
 pub type rcl_error_string_t = rcutils_error_string_t;
-unsafe extern "C" {
-    pub static rcl_qos_profile_rosout_default: rmw_qos_profile_t;
-}
 unsafe extern "C" {
     pub fn rcl_logging_rosout_init(allocator: *const rcl_allocator_t) -> rcl_ret_t;
 }

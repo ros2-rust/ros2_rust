@@ -359,11 +359,7 @@ impl QoSProfile {
     /// > discovery.
     #[cfg(not(ros_distro = "humble"))]
     pub fn best_available() -> Self {
-        unsafe {
-            // SAFETY: There are no preconditions for using this static const
-            // global variable
-            (&rmw_qos_profile_best_available).into()
-        }
+        QOS_PROFILE_BEST_AVAILABLE
     }
 }
 
@@ -653,7 +649,7 @@ pub const QOS_PROFILE_SERVICES_DEFAULT: QoSProfile = QoSProfile {
 ///
 /// [1]: https://github.com/ros2/rmw/blob/master/rmw/include/rmw/qos_profiles.h
 pub const QOS_PROFILE_PARAMETER_EVENTS: QoSProfile = QoSProfile {
-    history: QoSHistoryPolicy::KeepAll,
+    history: QoSHistoryPolicy::KeepLast { depth: 1000 },
     reliability: QoSReliabilityPolicy::Reliable,
     durability: QoSDurabilityPolicy::Volatile,
     deadline: QoSDuration::SystemDefault,
@@ -676,6 +672,30 @@ pub const QOS_PROFILE_SYSTEM_DEFAULT: QoSProfile = QoSProfile {
     liveliness_lease: QoSDuration::SystemDefault,
     avoid_ros_namespace_conventions: false,
 };
+
+/// Equivalent to `rmw_qos_profile_best_available` from the [`rmw` package][1].
+///
+/// [1]: https://github.com/ros2/rmw/blob/master/rmw/include/rmw/qos_profiles.h
+#[cfg(not(ros_distro = "humble"))]
+pub const QOS_PROFILE_BEST_AVAILABLE: QoSProfile = QoSProfile {
+    history: QoSHistoryPolicy::KeepLast { depth: 10 },
+    reliability: QoSReliabilityPolicy::BestAvailable,
+    durability: QoSDurabilityPolicy::BestAvailable,
+    deadline: QOS_DURATION_BEST_AVAILABLE,
+    lifespan: QoSDuration::SystemDefault,
+    liveliness: QoSLivelinessPolicy::BestAvailable,
+    liveliness_lease: QOS_DURATION_BEST_AVAILABLE,
+    avoid_ros_namespace_conventions: false,
+};
+
+/// Value of `RMW_QOS_DEADLINE_BEST_AVAILABLE` and
+/// `RMW_QOS_LIVELINESS_LEASE_DURATION_BEST_AVAILABLE` from the [`rmw` package][1].
+/// It is one nanosecond less than `RMW_DURATION_INFINITE`.
+///
+/// [1]: https://github.com/ros2/rmw/blob/master/rmw/include/rmw/types.h
+#[cfg(not(ros_distro = "humble"))]
+const QOS_DURATION_BEST_AVAILABLE: QoSDuration =
+    QoSDuration::Custom(Duration::new(9223372036, 854775806));
 
 /// Equivalent to `rcl_action_qos_profile_status_default` from the [`rcl_action` package][1].
 ///
