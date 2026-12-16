@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/ros2-rust/ros2_rust/compare/v0.8.0...v0.9.0) - 2026-12-16
+
+### Fixed
+
+- *(build)* rerun rclrs's build script when AMENT_PREFIX_PATH changes ([#718](https://github.com/ros2-rust/ros2_rust/pull/718))
+- size Lyrical primitive and string sequence fields correctly ([#714](https://github.com/ros2-rust/ros2_rust/pull/714))
+- *(error)* use the 4XXX rcl_action return codes on Kilted and later ([#730](https://github.com/ros2-rust/ros2_rust/pull/730))
+- *(bindings)* restore rolling bindings and skip unlinkable statics ([#745](https://github.com/ros2-rust/ros2_rust/pull/745))
+- [**breaking**] default timers to the node clock ([#735](https://github.com/ros2-rust/ros2_rust/pull/735))
+- *(action)* prevent action client from dropping responses ([#728](https://github.com/ros2-rust/ros2_rust/pull/728))
+- prevent stale until_promise_resolved watchers from halting later spins ([#716](https://github.com/ros2-rust/ros2_rust/pull/716))
+
+### Other
+
+- Add support for logging services ([#643](https://github.com/ros2-rust/ros2_rust/pull/643))
+- *(action)* await goal result in test_action_slow_cancel ([#752](https://github.com/ros2-rust/ros2_rust/pull/752))
+- *(bindings)* regenerate bindings for rolling ([#710](https://github.com/ros2-rust/ros2_rust/pull/710))
+
 ## [0.8.0](https://github.com/ros2-rust/ros2_rust/compare/v0.7.0...v0.8.0) - 2026-09-23
 
 ### Added
