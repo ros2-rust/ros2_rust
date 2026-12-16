@@ -6,10 +6,10 @@
 use std::{
     collections::HashMap,
     ffi::{CStr, CString},
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, RwLock},
 };
 
-use crate::{rcl_bindings::*, ENTITY_LIFECYCLE_MUTEX};
+use crate::{rcl_bindings::*, ToResult, ENTITY_LIFECYCLE_MUTEX};
 
 mod logging_configuration;
 pub(crate) use logging_configuration::*;
@@ -99,12 +99,22 @@ macro_rules! log {
             let logger_name = params.get_logger_name();
             let severity = params.get_severity();
 
+            static REMEMBER_FIRST_TIME: Once = Once::new();
+            if matches!(params.get_occurence(), $crate::LogOccurrence::Once)
+                && REMEMBER_FIRST_TIME.is_completed()
+            {
+                // This log already happened once, so it never logs again. Exit
+                // before checking the severity, which takes a lock.
+                return;
+            }
+
             if !$crate::impl_log_enabled(severity, logger_name) {
                 return;
             }
 
+            // Mark the first occurrence only once the severity is enabled, so
+            // that a disabled log does not use up `.once()`.
             let mut first_time = false;
-            static REMEMBER_FIRST_TIME: Once = Once::new();
             REMEMBER_FIRST_TIME.call_once(|| first_time = true);
 
             match params.get_occurence() {
@@ -311,12 +321,51 @@ macro_rules! log_unconditional {
     }}
 }
 
+/// Synchronizes reads of the rcutils logger severity levels ([`impl_log_enabled`])
+/// against changes to them ([`Logger::set_level`], [`Logger::set_default_level`],
+/// `LoggingLifecycle::new` and `LoggingLifecycle::drop`).
+///
+/// Once rcutils logging is initialized, checking a severity only reads rcutils
+/// state, so concurrent checks share the read lock. This holds for every
+/// supported distro because rcutils stopped caching effective levels in its
+/// severity map during lookups, see <https://github.com/ros2/rcutils/pull/393>.
+/// If rcutils restores that cache, checks write and need the write lock.
+///
+/// The inner `bool` is true when `rcutils_logging_initialize()` is known to
+/// have succeeded since the last `LoggingLifecycle::drop`.
+///
+/// Lock ordering: always lock [`ENTITY_LIFECYCLE_MUTEX`] before this lock when
+/// taking both.
+pub(crate) static LOGGING_SEVERITY_LOCK: RwLock<bool> = RwLock::new(false);
+
 #[doc(hidden)]
 pub fn impl_log_enabled(severity: LogSeverity, logger_name: &LoggerName) -> bool {
     let severity = severity.as_native() as i32;
-    let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
-    let is_enabled =
-        |c_name: &CStr| unsafe { rcutils_logging_logger_is_enabled_for(c_name.as_ptr(), severity) };
+    // Called once the name is converted, so no lock is held while converting.
+    let is_enabled = |c_name: &CStr| {
+        {
+            let initialized = LOGGING_SEVERITY_LOCK.read().unwrap();
+            if *initialized {
+                // SAFETY: rcutils logging is initialized, so this only reads
+                // rcutils state, and the read lock keeps every change out.
+                return unsafe { rcutils_logging_logger_is_enabled_for(c_name.as_ptr(), severity) };
+            }
+        }
+
+        // rcutils logging may not be initialized yet, e.g. for a log before any
+        // Context exists, and checking would initialize it. Initializing writes,
+        // so take both locks, in the documented order.
+        let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
+        // SAFETY: Both locks are held, so nothing else reads or changes the
+        // rcutils logging state.
+        unsafe {
+            if !*initialized {
+                *initialized = rcutils_logging_initialize().ok().is_ok();
+            }
+            rcutils_logging_logger_is_enabled_for(c_name.as_ptr(), severity)
+        }
+    };
 
     match logger_name {
         LoggerName::Validated(c_name) => is_enabled(c_name),
@@ -638,6 +687,16 @@ mod tests {
         node.logger().set_level(LogSeverity::Info).unwrap();
         log_debug!(node.logger(), "This debug message does not appear");
         assert_ne!(last_message(), "This debug message does not appear");
+
+        // A disabled log must not use up `.once()`: the same call logs once
+        // its severity is enabled.
+        let debug_once = || log!(node.debug().once(), "Debug once");
+        debug_once();
+        node.logger().set_level(LogSeverity::Debug).unwrap();
+        debug_once();
+        debug_once();
+        node.logger().set_level(LogSeverity::Info).unwrap();
+        assert_eq!(count_message("Debug once"), 1);
 
         log!("custom logger name", "message for custom logger");
         assert_eq!(last_logger_name(), "custom logger name");

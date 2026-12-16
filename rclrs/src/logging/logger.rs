@@ -3,6 +3,7 @@ use std::{borrow::Borrow, ffi::CString, sync::Arc};
 use crate::{
     rcl_bindings::{rcutils_logging_set_default_logger_level, rcutils_logging_set_logger_level},
     LogParams, LogSeverity, LoggerName, RclrsError, ToLogParams, ToResult, ENTITY_LIFECYCLE_MUTEX,
+    LOGGING_SEVERITY_LOCK,
 };
 
 /// Logger can be passed in as the first argument into one of the [logging][1]
@@ -72,8 +73,9 @@ impl Logger {
         // SAFETY: The precondition are:
         // - we are passing in a valid CString, which is already taken care of during construction of the Logger
         // - the severity level is a valid value, which is guaranteed by the rigid enum definition
-        // - not thread-safe, so we lock the global mutex before calling this
+        // - not thread-safe, so we lock the global mutex and the severity lock before calling this
         let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let _severity = LOGGING_SEVERITY_LOCK.write().unwrap();
         unsafe {
             rcutils_logging_set_logger_level(self.c_name.as_ptr(), severity.as_native() as i32).ok()
         }
@@ -84,8 +86,9 @@ impl Logger {
     pub fn set_default_level(severity: LogSeverity) {
         // SAFETY: The preconditions are:
         // - the severity level is a valid value, which is guaranteed by the rigid enum definition
-        // - not thread-safe, so we lock the global mutex before calling this
+        // - not thread-safe, so we lock the global mutex and the severity lock before calling this
         let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let _severity = LOGGING_SEVERITY_LOCK.write().unwrap();
         unsafe {
             rcutils_logging_set_default_logger_level(severity.as_native() as i32);
         }
