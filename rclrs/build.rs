@@ -32,7 +32,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed={ROS_DISTRO}");
 
     let ament_prefix_paths = get_search_paths().unwrap_or_default();
-    
+
     println!("cargo:rerun-if-env-changed={AMENT_PREFIX_PATH_ENV_VAR}");
 
     for ament_prefix_path in &ament_prefix_paths {
