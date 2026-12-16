@@ -515,6 +515,7 @@ mod tests {
                 fibonacci_action(
                     handle,
                     TestActionSettings::slow()
+                        .period(Duration::from_millis(200))
                         .cancel_refusal(3)
                         .continue_after_cancelling(),
                 )
@@ -547,6 +548,13 @@ mod tests {
 
             let very_late_cancellation = goal_client.cancellation.cancel().await;
             assert!(very_late_cancellation.is_accepted());
+
+            // Wait for the goal to finish so that its producer thread and live
+            // goal handle cannot outlive this test. Otherwise the goal gets
+            // dropped on the producer thread after the test returns, possibly
+            // while the process is exiting (see #747).
+            let (status, _) = goal_client.result.await;
+            assert_eq!(status, GoalStatusCode::Succeeded);
         });
 
         executor.spin(SpinOptions::default().until_promise_resolved(promise));
@@ -671,6 +679,11 @@ mod tests {
                 period: Duration::from_secs(1),
                 ..Default::default()
             }
+        }
+
+        fn period(mut self, period: Duration) -> Self {
+            self.period = period;
+            self
         }
 
         fn cancel_refusal(mut self, limit: usize) -> Self {
