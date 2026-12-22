@@ -284,4 +284,26 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn only_the_primitives_that_are_ready_are_executed() -> Result<(), RclrsError> {
+        // Two guard conditions in one wait set, and only the first is triggered.
+        // rcl_wait sets the entry of every primitive that is not ready to null,
+        // so only the first may be handed to the callback.
+        let context = Context::default();
+        let (triggered, triggered_waitable) = GuardCondition::new(&context.handle, None);
+        let (_idle, idle_waitable) = GuardCondition::new(&context.handle, None);
+        let mut wait_set = WaitSet::new(&context)?;
+        wait_set.add([triggered_waitable, idle_waitable])?;
+
+        triggered.trigger()?;
+        let mut executed = 0;
+        wait_set.wait(Some(Duration::from_secs(1)), |_, _| {
+            executed += 1;
+            Ok(())
+        })?;
+
+        assert_eq!(executed, 1, "primitives executed after one was triggered");
+        Ok(())
+    }
 }
