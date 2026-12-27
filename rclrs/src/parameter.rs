@@ -29,7 +29,7 @@ use tokio::sync::watch;
 //
 // * Parameter declaration returns an object which will be the main accessor to the parameter,
 //   providing getters and, except for read only parameters, setters. Object destruction will
-//   undeclare the parameter.
+//   undeclare the parameter, except for read only parameters, which the node keeps.
 // * Declaration uses a builder pattern to specify ranges, description, human readable constraints
 //   instead of an ParameterDescriptor argument.
 // * Parameters properties of read only and dynamic are embedded in their type rather than being a
@@ -192,6 +192,9 @@ impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
     }
 
     /// Declares the parameter as a ReadOnly parameter, that cannot be edited.
+    ///
+    /// The parameter stays declared when the returned [`ReadOnlyParameter`] is dropped, so a value
+    /// that is only needed at startup can be read right away.
     ///
     /// # See also
     /// * [`Self::optional()`]
@@ -464,12 +467,11 @@ impl<T: ParameterVariant> Drop for OptionalParameter<T> {
 }
 
 /// A parameter that must have a value and cannot be written to
-/// This struct has ownership of the declared parameter. Additional parameter declaration will fail
-/// while this struct exists and the parameter will be undeclared when it is dropped.
+/// The node keeps the parameter declared for as long as the node exists, also when this struct is
+/// dropped: its value cannot change, so it stays true. Additional parameter declaration will fail.
 pub struct ReadOnlyParameter<T: ParameterVariant> {
     name: Arc<str>,
     value: ParameterValue,
-    map: Weak<Mutex<ParameterMap>>,
     _marker: PhantomData<T>,
 }
 
@@ -479,16 +481,6 @@ impl<T: ParameterVariant + Debug> Debug for ReadOnlyParameter<T> {
             .field("name", &self.name)
             .field("value", &self.value)
             .finish()
-    }
-}
-
-impl<T: ParameterVariant> Drop for ReadOnlyParameter<T> {
-    fn drop(&mut self) {
-        // Clear the entry from the parameter map
-        if let Some(map) = self.map.upgrade() {
-            let storage = &mut map.lock().unwrap().storage;
-            storage.remove(&self.name);
-        }
     }
 }
 
@@ -528,7 +520,6 @@ impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for ReadOnlyParameter
         Ok(ReadOnlyParameter {
             name: builder.name,
             value,
-            map: Arc::downgrade(&builder.interface.parameter_map),
             _marker: Default::default(),
         })
     }
@@ -1703,6 +1694,35 @@ mod tests {
         assert!(matches!(
             node.use_undeclared_parameters().set("int_param", 10),
             Err(ParameterValueError::ReadOnly)
+        ));
+    }
+
+    #[test]
+    fn a_read_only_parameter_stays_declared_when_its_handle_is_dropped() {
+        let node = Context::default()
+            .create_basic_executor()
+            .create_node(&format!("param_test_node_{}", line!()))
+            .unwrap();
+        // Read once at startup: the handle is dropped at the end of the statement.
+        let value = node
+            .declare_parameter("int_param")
+            .default(100)
+            .read_only()
+            .unwrap()
+            .get();
+        assert_eq!(value, 100);
+        // It can still be read, but not set or declared again.
+        assert_eq!(
+            node.use_undeclared_parameters().get::<i64>("int_param"),
+            Some(100)
+        );
+        assert!(matches!(
+            node.use_undeclared_parameters().set("int_param", 10),
+            Err(ParameterValueError::ReadOnly)
+        ));
+        assert!(matches!(
+            node.declare_parameter("int_param").default(1).read_only(),
+            Err(DeclarationError::AlreadyDeclared)
         ));
     }
 
