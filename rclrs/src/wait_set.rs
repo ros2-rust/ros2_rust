@@ -109,6 +109,9 @@ impl WaitSet {
     /// time that is left, measured on the steady clock, so it returns a timeout
     /// only once the timeout given here has passed, and never when none was given.
     ///
+    /// On Humble, `rcl_wait` reports success instead of a timeout in that case, so
+    /// this function can return `Ok` early without having called `f`.
+    ///
     /// # Errors
     ///
     /// - Passing a wait set with no wait-able items in it will return an error.
