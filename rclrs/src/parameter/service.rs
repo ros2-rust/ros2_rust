@@ -244,6 +244,9 @@ fn describe(err: WriteError) -> String {
         WriteError::NotDeclared => {
             "Parameter was not declared and undeclared parameters are not allowed".into()
         }
+        WriteError::ParametersChanged => {
+            "A parameter was declared or dropped while the request was checked".into()
+        }
         WriteError::Value(ParameterValueError::TypeMismatch) => {
             "Parameter set to different type and dynamic typing is disabled".into()
         }

@@ -71,7 +71,7 @@ pub(super) trait DeclaredParameter: Send + Sync {
     /// Checks a new value and returns the write that stores it.
     ///
     /// This runs the parameter's conversion and its validate callback, both of which are user
-    /// code.
+    /// code, so it must be called with no lock held.
     fn check(self: Arc<Self>, value: ParameterValue) -> Result<Commit, ParameterValueError>;
 }
 

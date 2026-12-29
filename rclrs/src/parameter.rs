@@ -305,7 +305,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
 
         // From here on the parameter can be found by name, also by other nodes
         self.interface
-            .store_parameter(Arc::clone(&self.name), Arc::clone(&cell) as _);
+            .store_parameter(Arc::clone(&self.name), Arc::clone(&cell) as _)?;
 
         Ok(Declaration {
             name: self.name,
@@ -583,20 +583,28 @@ pub(crate) struct ParameterMap {
 impl ParameterMap {
     /// Writes one parameter and returns the notification to run afterwards.
     ///
-    /// The map is locked in here and unlocked again on return, so that a callback in the
-    /// notification can use the map.
+    /// The map is unlocked while a declared parameter checks the value, since that runs user code.
+    /// Another thread may drop the parameter during the check. The value is then stored in a
+    /// parameter that nobody can find by name any more, which is harmless. The result is the same
+    /// as if the write had finished just before the drop.
     fn write(
         map: &Mutex<Self>,
         name: Arc<str>,
         value: ParameterValue,
     ) -> Result<Notify, WriteError> {
         // Find the parameter. An undeclared one has no rules to check, so it is stored right away.
-        let mut map = map.lock().unwrap();
-        let Some(parameter) = map.target(&name)? else {
-            map.store_undeclared(name, value);
-            return Ok(Box::new(|| ()));
+        let parameter = {
+            let mut map = map.lock().unwrap();
+            let Some(parameter) = map.target(&name)? else {
+                map.store_undeclared(name, value);
+                return Ok(Box::new(|| ()));
+            };
+
+            parameter
         };
 
+        // The lock was released at the end of the block above, so the user's own check can use other
+        // parameters of the node here
         let commit = parameter.check(value)?;
 
         Ok(commit())
@@ -608,26 +616,47 @@ impl ParameterMap {
     /// This is what the `set_parameters_atomically` service promises. It is meant for parameters
     /// that only make sense together, such as the gains of a controller. The `set_parameters`
     /// service can also carry several parameters, but sets each of them on its own.
+    ///
+    /// The map is unlocked while the values are checked, as in [`Self::write`]. If one of the
+    /// parameters is declared or dropped during the checks, nothing is written and this fails with
+    /// [`WriteError::ParametersChanged`].
     fn write_all(
         map: &Mutex<Self>,
         values: Vec<(Arc<str>, ParameterValue)>,
     ) -> Result<Vec<Notify>, WriteError> {
-        // Locked until everything is stored, so that other reads and writes by name see either all
-        // of the new values or none. A handle does not use the map, so it may see some of them.
+        // Find the parameters, which fails if one of them may not be set at all
+        let targets = {
+            let map = map.lock().unwrap();
+            values
+                .iter()
+                .map(|(name, _)| map.target(name))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+
+        // Check every value, without storing any of them yet. The lock was released at the end of
+        // the block above, so the user's own checks can use other parameters of the node here.
+        let commits = targets
+            .iter()
+            .zip(&values)
+            .map(|(target, (_, value))| {
+                let target = target.clone();
+                target.map(|it| it.check(value.clone())).transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // Lock the map again, now until every value is stored
         let mut map = map.lock().unwrap();
 
-        // Find the parameters, which fails if one of them may not be set at all
-        let targets = values
+        // One of the parameters may have been declared or dropped while the map was unlocked.
+        // Storing the values now could set only some of them, or overwrite a new declaration.
+        let unchanged = targets
             .iter()
-            .map(|(name, _)| map.target(name))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        // Check every value, without storing any of them yet
-        let commits = targets
-            .into_iter()
             .zip(&values)
-            .map(|(target, (_, value))| target.map(|it| it.check(value.clone())).transpose())
-            .collect::<Result<Vec<_>, _>>()?;
+            .all(|(target, (name, _))| map.is_still(name, target));
+
+        if !unchanged {
+            return Err(WriteError::ParametersChanged);
+        }
 
         // Every value was accepted, so none of these writes can fail
         let mut notifications = Vec::new();
@@ -651,6 +680,25 @@ impl ParameterMap {
         }
     }
 
+    /// Whether a write to `name` would still go to `target`, as returned by [`Self::target`].
+    ///
+    /// This compares the parameters themselves. One that was dropped and declared again has the same
+    /// name, but it is another parameter with a value of its own.
+    fn is_still(&self, name: &str, target: &Option<Arc<dyn DeclaredParameter>>) -> bool {
+        let current = match self.storage.get(name) {
+            Some(ParameterStorage::Declared(parameter)) => Some(parameter),
+            Some(ParameterStorage::Undeclared(_)) | None => None,
+        };
+
+        match (current, target) {
+            (Some(current), Some(target)) => Arc::ptr_eq(current, target),
+            // Still undeclared
+            (None, None) => true,
+            // Declared or dropped in the meantime
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
+
     /// Stores a value for a name that nobody declared. There is nothing to check it against, and a
     /// later declaration of that name finds it as its prior value.
     fn store_undeclared(&mut self, name: Arc<str>, value: ParameterValue) {
@@ -666,6 +714,9 @@ enum WriteError {
     NotDeclared,
     /// The parameter does not accept the value.
     Value(ParameterValueError),
+    /// A parameter was declared or dropped while the values of an atomic write were checked. None
+    /// of them was stored, so the caller can try again.
+    ParametersChanged,
 }
 
 impl From<ParameterValueError> for WriteError {
@@ -954,6 +1005,9 @@ impl Parameters<'_> {
             Err(WriteError::NotDeclared) => {
                 unreachable!("a node that hands out `Parameters` allows undeclared parameters")
             }
+            Err(WriteError::ParametersChanged) => {
+                unreachable!("only an atomic write reports this")
+            }
         }
     }
 }
@@ -1023,13 +1077,25 @@ impl ParameterInterface {
     }
 
     /// Adds a declared parameter to the map, where the parameter services and [`Parameters`] find
-    /// it by name. It replaces a value that was set before the declaration.
-    fn store_parameter(&self, name: Arc<str>, parameter: Arc<dyn DeclaredParameter>) {
-        self.parameter_map
-            .lock()
-            .unwrap()
-            .storage
+    /// it by name. It replaces a value that was set before the declaration, but fails if the name
+    /// was declared in the meantime.
+    fn store_parameter(
+        &self,
+        name: Arc<str>,
+        parameter: Arc<dyn DeclaredParameter>,
+    ) -> Result<(), DeclarationError> {
+        let mut map = self.parameter_map.lock().unwrap();
+
+        // The declaration already checked that the name was free, but it has run user code since then
+        // without locking the map. That code or another thread may have declared the name.
+        if let Some(ParameterStorage::Declared(_)) = map.storage.get(&name) {
+            return Err(DeclarationError::AlreadyDeclared);
+        }
+
+        map.storage
             .insert(name, ParameterStorage::Declared(parameter));
+
+        Ok(())
     }
 
     pub(crate) fn allow_undeclared(&self) {
@@ -2193,6 +2259,42 @@ mod tests {
         assert_eq!(param.get(), Switch::Off);
     }
 
+    /// A callback may use the node's parameters, so none may run with the map locked.
+    #[test]
+    fn test_validate_may_read_another_parameter() {
+        let node = test_node("test_validate_may_read_another_parameter");
+
+        let _limit = node
+            .declare_parameter::<i64>("limit")
+            .default(5)
+            .mandatory()
+            .unwrap();
+
+        let inner = Arc::downgrade(&node);
+
+        let _speed = node
+            .declare_parameter::<i64>("speed")
+            .default(1)
+            .validate(move |v| {
+                let limit = inner
+                    .upgrade()
+                    .and_then(|node| node.use_undeclared_parameters().get::<i64>("limit"))
+                    .unwrap_or(0);
+
+                if *v <= limit {
+                    Ok(())
+                } else {
+                    Err(format!("above {limit}"))
+                }
+            })
+            .mandatory()
+            .unwrap();
+
+        let all = node.use_undeclared_parameters();
+        assert!(all.set("speed", 4i64).is_ok());
+        assert!(all.set("speed", 9i64).is_err());
+    }
+
     #[test]
     fn test_read_only_is_reported_before_the_range() {
         let node = test_node("test_read_only_is_reported_before_the_range");
@@ -2314,6 +2416,161 @@ mod tests {
 
         assert!(subscription.rx.has_changed().is_err());
         assert_eq!(subscription.get(), 1);
+    }
+
+    /// Checks run user code with the map unlocked, so a parameter can be declared anew between
+    /// its check and the write. Its value would then go to the old one, and only `b` would be set.
+    #[test]
+    fn test_an_atomic_write_notices_a_new_declaration() {
+        let node = test_node("test_an_atomic_write_notices_a_new_declaration");
+
+        let a = node
+            .declare_parameter::<i64>("a")
+            .default(1)
+            .mandatory()
+            .unwrap();
+
+        let a = Arc::new(Mutex::new(Some(a)));
+        let (inner_node, inner_a) = (Arc::downgrade(&node), Arc::clone(&a));
+
+        // Checking `b` replaces `a` by a new parameter
+        let b = node
+            .declare_parameter::<i64>("b")
+            .default(0)
+            .validate(move |value| {
+                if *value != 0 {
+                    let mut a = inner_a.lock().unwrap();
+                    *a = None;
+                    *a = inner_node.upgrade().map(|node| {
+                        node.declare_parameter::<i64>("a")
+                            .default(2)
+                            .mandatory()
+                            .unwrap()
+                    });
+                }
+
+                Ok(())
+            })
+            .mandatory()
+            .unwrap();
+
+        let written = ParameterMap::write_all(
+            &node.parameter_interface().parameter_map,
+            vec![
+                ("a".into(), ParameterValue::Integer(7)),
+                ("b".into(), ParameterValue::Integer(1)),
+            ],
+        );
+
+        assert!(matches!(written.err(), Some(WriteError::ParametersChanged)));
+
+        assert_eq!(a.lock().unwrap().as_ref().unwrap().get(), 2);
+        assert_eq!(b.get(), 0);
+    }
+
+    #[test]
+    fn test_an_atomic_write_notices_a_dropped_parameter() {
+        let node = test_node("test_an_atomic_write_notices_a_dropped_parameter");
+
+        let a = node
+            .declare_parameter::<i64>("a")
+            .default(1)
+            .mandatory()
+            .unwrap();
+
+        let a = Mutex::new(Some(a));
+
+        // Checking `b` drops `a`
+        let b = node
+            .declare_parameter::<i64>("b")
+            .default(0)
+            .validate(move |value| {
+                if *value != 0 {
+                    *a.lock().unwrap() = None;
+                }
+
+                Ok(())
+            })
+            .mandatory()
+            .unwrap();
+
+        let written = ParameterMap::write_all(
+            &node.parameter_interface().parameter_map,
+            vec![
+                ("a".into(), ParameterValue::Integer(2)),
+                ("b".into(), ParameterValue::Integer(1)),
+            ],
+        );
+
+        assert!(matches!(written.err(), Some(WriteError::ParametersChanged)));
+        assert_eq!(b.get(), 0);
+    }
+
+    #[test]
+    fn test_an_atomic_write_notices_a_declaration_of_an_undeclared_name() {
+        let node = test_node("test_an_atomic_write_notices_a_declaration_of_an_undeclared_name");
+        node.use_undeclared_parameters();
+
+        let a = Arc::new(Mutex::new(None));
+        let (inner_node, inner_a) = (Arc::downgrade(&node), Arc::clone(&a));
+
+        // Checking `b` declares `a`, which was undeclared until then
+        let b = node
+            .declare_parameter::<i64>("b")
+            .default(0)
+            .validate(move |value| {
+                if *value != 0 {
+                    *inner_a.lock().unwrap() = inner_node.upgrade().map(|node| {
+                        node.declare_parameter::<i64>("a")
+                            .default(2)
+                            .mandatory()
+                            .unwrap()
+                    });
+                }
+
+                Ok(())
+            })
+            .mandatory()
+            .unwrap();
+
+        let written = ParameterMap::write_all(
+            &node.parameter_interface().parameter_map,
+            vec![
+                ("a".into(), ParameterValue::Integer(7)),
+                ("b".into(), ParameterValue::Integer(1)),
+            ],
+        );
+
+        assert!(matches!(written.err(), Some(WriteError::ParametersChanged)));
+
+        assert_eq!(a.lock().unwrap().as_ref().unwrap().get(), 2);
+        assert_eq!(b.get(), 0);
+    }
+
+    #[test]
+    fn test_a_declaration_notices_one_made_by_its_discriminator() {
+        let node = test_node("test_a_declaration_notices_one_made_by_its_discriminator");
+        let mut first = None;
+
+        let second = node
+            .declare_parameter::<i64>("x")
+            .discriminate(|_| {
+                first = node
+                    .declare_parameter::<i64>("x")
+                    .default(1)
+                    .mandatory()
+                    .ok();
+
+                Some(2)
+            })
+            .mandatory();
+
+        assert_eq!(second.err(), Some(DeclarationError::AlreadyDeclared));
+
+        // The first declaration is untouched and still reachable by name.
+        let first = first.unwrap();
+        node.use_undeclared_parameters().set("x", 3i64).unwrap();
+        assert_eq!(first.get(), 3);
     }
 
     #[test]
