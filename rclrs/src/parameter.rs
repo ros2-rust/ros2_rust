@@ -119,12 +119,13 @@ impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
         self
     }
 
-    /// If the parameter was set to a value before being declared with a type
-    /// that does not match this declaration, discard the prior value instead
-    /// of emitting a [`DeclarationError::PriorValueTypeMismatch`].
+    /// If the parameter was set to a value before being declared and that value
+    /// cannot be used for this declaration, discard it instead of emitting a
+    /// [`DeclarationError::PriorValueTypeMismatch`] or a
+    /// [`DeclarationError::InvalidPriorValue`].
     ///
-    /// If the type of the prior value does match the declaration, it will
-    /// still be provided to the discriminator.
+    /// A prior value that can be used will still be provided to the
+    /// discriminator.
     pub fn discard_mismatching_prior_value(mut self) -> Self {
         self.discard_mismatching_prior_value = true;
         self
@@ -337,14 +338,20 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
             self.interface.override_map.get(&*self.name).cloned()
         };
 
-        let override_value =
-            Self::convert_available(override_value, DeclarationError::OverrideValueTypeMismatch)?;
+        let override_value = Self::convert_available(
+            override_value,
+            DeclarationError::OverrideValueTypeMismatch,
+            DeclarationError::InvalidOverrideValue,
+        )?;
 
         // The value that was set before this declaration
         let prior_value = self.interface.undeclared_value(&self.name)?;
 
-        let prior_value =
-            Self::convert_available(prior_value, DeclarationError::PriorValueTypeMismatch);
+        let prior_value = Self::convert_available(
+            prior_value,
+            DeclarationError::PriorValueTypeMismatch,
+            DeclarationError::InvalidPriorValue,
+        );
 
         let prior_value = match prior_value {
             Err(_) if self.discard_mismatching_prior_value => None,
@@ -356,10 +363,12 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
 
     /// Converts an override or a prior value to the type of the parameter, if there is one.
     ///
-    /// It fails with `wrong_type` if the parameter cannot hold the value.
+    /// It fails with `wrong_type` if the value has another ROS 2 type. If the ROS 2 type is right
+    /// but the type of the parameter refuses the value, it fails with `invalid` and the reason.
     fn convert_available(
         value: Option<ParameterValue>,
         wrong_type: DeclarationError,
+        invalid: fn(String) -> DeclarationError,
     ) -> Result<Option<T>, DeclarationError> {
         let Some(value) = value else {
             return Ok(None);
@@ -367,6 +376,8 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
 
         match convert(value) {
             Ok(value) => Ok(Some(value)),
+            Err(ParameterValueError::Invalid(reason)) => Err(invalid(reason)),
+            // The only other way to fail is that the value has another ROS 2 type
             Err(_) => Err(wrong_type),
         }
     }
@@ -860,6 +871,14 @@ pub enum DeclarationError {
     /// The value that the parameter was already set to has the wrong type. This error
     /// is bypassed when using [`ParameterBuilder::discard_mismatching_prior_value`].
     PriorValueTypeMismatch,
+    /// The override value, from the command line or a parameter file, has the right type for
+    /// ROS 2, but the type of the parameter refused it. Holds the reason. This error is bypassed
+    /// when using [`ParameterBuilder::ignore_override()`].
+    InvalidOverrideValue(String),
+    /// The value that the parameter was already set to has the right type for ROS 2, but the type
+    /// of the parameter refused it. Holds the reason. This error is bypassed when using
+    /// [`ParameterBuilder::discard_mismatching_prior_value`].
+    InvalidPriorValue(String),
     /// The initial value that was selected is out of range.
     InitialValueOutOfRange,
     /// An invalid range was provided to a parameter declaration (i.e. lower bound > higher bound).
@@ -882,6 +901,8 @@ impl std::fmt::Display for DeclarationError {
             DeclarationError::PriorValueTypeMismatch => {
                 write!(f, "the value that the parameter was already set to has the wrong type")
             },
+            DeclarationError::InvalidOverrideValue(reason) => write!(f, "the override value that was provided is not valid for this parameter: {reason}"),
+            DeclarationError::InvalidPriorValue(reason) => write!(f, "the value that the parameter was already set to is not valid for this parameter: {reason}"),
             DeclarationError::InitialValueOutOfRange => write!(f, "the initial value that was selected is out of range"),
             DeclarationError::InvalidRange => write!(f, "an invalid range was provided to a parameter declaration (i.e. lower bound > higher bound)"),
             DeclarationError::InitialValueRejected(reason) => write!(f, "the initial value was rejected: {reason}"),
@@ -2407,6 +2428,60 @@ mod tests {
             share.set(Percentage(150)),
             Err(ParameterValueError::OutOfRange)
         ));
+    }
+
+    /// A value of the right kind that the type refuses is reported with the reason, since "wrong
+    /// type" says nothing about what to change in the parameter file.
+    #[test]
+    fn test_a_refused_override_or_prior_value_says_why() {
+        let node = Context::new(
+            ["--ros-args", "-p", "from_file:=banana", "-p", "number:=3"].map(String::from),
+            InitOptions::default(),
+        )
+        .unwrap()
+        .create_basic_executor()
+        .create_node(&format!("param_test_node_{}", line!()))
+        .unwrap();
+
+        let declare = |name: &str| node.declare_parameter(name).default(Switch::On);
+
+        // An override of the right ROS 2 type that is not a `Switch`
+        let err = declare("from_file").mandatory().err();
+
+        let Some(DeclarationError::InvalidOverrideValue(reason)) = err else {
+            panic!("unexpected result: {err:?}");
+        };
+
+        assert!(reason.contains("banana"), "unexpected reason: {reason}");
+
+        // An override of another ROS 2 type
+        assert_eq!(
+            declare("number").mandatory().err(),
+            Some(DeclarationError::OverrideValueTypeMismatch)
+        );
+
+        let ignored = declare("from_file").ignore_override().mandatory().unwrap();
+        assert_eq!(ignored.get(), Switch::On);
+
+        // The same for a value that was set before the declaration
+        node.use_undeclared_parameters()
+            .set("prior", Arc::<str>::from("banana"))
+            .unwrap();
+
+        let err = declare("prior").mandatory().err();
+
+        let Some(DeclarationError::InvalidPriorValue(reason)) = err else {
+            panic!("unexpected result: {err:?}");
+        };
+
+        assert!(reason.contains("banana"), "unexpected reason: {reason}");
+
+        let discarded = declare("prior")
+            .discard_mismatching_prior_value()
+            .mandatory()
+            .unwrap();
+
+        assert_eq!(discarded.get(), Switch::On);
     }
 
     /// A type with values that it can be created with but does not accept back.
