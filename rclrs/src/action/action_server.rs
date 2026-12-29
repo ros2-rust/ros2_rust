@@ -687,7 +687,6 @@ pub(crate) struct ActionServerHandle<A: Action> {
     /// `Arc<ActionServerHandle>` and, on drop, calls `rcl_action_notify_goal_done`
     /// (which touches this clock). Without holding it here, a goal dropped after
     /// the node has been torn down would dereference a freed clock.
-    #[allow(unused)]
     clock: Clock,
     /// Ensure the `impl_*` of the action server goals remain valid until they
     /// have expired or until the rcl_action_server_t gets fini-ed.
@@ -706,6 +705,9 @@ impl<A: Action> Drop for ActionServerHandle<A> {
         // borrows that clock.
         let rcl_action_server = self.rcl_action_server.get_mut().unwrap();
         let mut rcl_node = self.node_handle.rcl_node.lock().unwrap();
+        // Finalizing that timer also removes its jump callback from the clock, so nobody
+        // else may use the clock at the same time.
+        let _clock = self.clock.get_rcl_clock().lock().unwrap();
         let _lifecycle_lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
         // SAFETY: The entity lifecycle mutex is locked to protect against the risk of
         // global variables in the rmw implementation being unsafely modified during cleanup.

@@ -538,6 +538,10 @@ pub(crate) struct TimerHandle {
 /// 'Drop' trait implementation to be able to release the resources
 impl Drop for TimerHandle {
     fn drop(&mut self) {
+        // Finalizing the timer removes its jump callback from the clock, so nobody
+        // else may use the clock at the same time. Creating a timer takes these locks
+        // in the same order.
+        let _clock = self.clock.get_rcl_clock().lock().unwrap();
         let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
         unsafe {
             // SAFETY: The lifecycle mutex is locked and the clock for the timer
@@ -978,5 +982,41 @@ mod tests {
             executed.store(true, Ordering::Release);
         })
         .into_node_timer_oneshot_callback()
+    }
+
+    /// Finalizing a timer and setting the time both use the jump callbacks of the clock,
+    /// which crashes if they do so at the same time.
+    #[test]
+    fn timers_can_be_dropped_while_the_clock_is_set() {
+        let mut executor = Context::default().create_basic_executor();
+        let node = executor.create_node("drop_while_clock_is_set").unwrap();
+        let (clock, source) = Clock::with_source();
+        let create_timer = || {
+            let period = Duration::from_secs(3600).clock(&clock);
+            node.create_timer_repeating(period, || {}).unwrap()
+        };
+        let _timers: [_; 8] = std::array::from_fn(|_| create_timer());
+        let is_done = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut time = 0;
+                while !is_done.load(Ordering::Relaxed) {
+                    time += 1;
+                    source.set_ros_time_override(time);
+                    // Give the others a chance to lock the clock.
+                    thread::sleep(Duration::from_micros(1));
+                }
+            });
+            scope.spawn(|| {
+                while !is_done.load(Ordering::Relaxed) {
+                    drop(create_timer());
+                }
+            });
+
+            // Dropped timers are finalized by the executor.
+            executor.spin(SpinOptions::new().timeout(Duration::from_secs(1)));
+            is_done.store(true, Ordering::Relaxed);
+        });
     }
 }
