@@ -1,10 +1,12 @@
 mod cell;
+mod conversion;
 mod override_map;
 mod range;
 mod service;
 mod value;
 
 use cell::*;
+pub use conversion::*;
 pub(crate) use override_map::*;
 pub use range::*;
 use service::*;
@@ -18,6 +20,7 @@ use crate::{
 use std::{
     collections::BTreeMap,
     fmt::Debug,
+    marker::PhantomData,
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::watch;
@@ -64,14 +67,20 @@ pub(crate) struct ParameterOptions {
 
 /// Builder used to declare a parameter. Obtain this by calling
 /// [`crate::NodeState::declare_parameter`].
+///
+/// `W` is the type the value is stored as, see [`ParameterConversion`].
 #[must_use]
-pub struct ParameterBuilder<'a, T: ParameterVariant> {
+pub struct ParameterBuilder<'a, T, W = FromVariant> {
     /// The name within the node, which is also what parameter files and `ros2 param` use. Dots
     /// group related parameters, as in `wheel.radius`.
     name: Arc<str>,
 
     /// The value from the code, for when nobody gave another one.
     default_value: Option<T>,
+
+    /// How the value is represented as a parameter value. Chosen at declaration and carried by
+    /// every handle the declaration hands out.
+    conversion: ParameterConversion<T>,
 
     /// Whether to disregard a value from the command line or a parameter file.
     ignore_override: bool,
@@ -91,9 +100,12 @@ pub struct ParameterBuilder<'a, T: ParameterVariant> {
 
     /// The user's own check. It runs on the initial value and on every value that is set later.
     validate: Option<ValidateCallback<T>>,
+
+    /// Keeps the stored type, so that [`Self::stored_range`] only takes a range of that type.
+    stored: PhantomData<fn() -> W>,
 }
 
-impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
+impl<'a, T: Clone + Send + Sync + 'static, W> ParameterBuilder<'a, T, W> {
     /// Sets the default value for the parameter. The parameter value will be
     /// initialized to this if no command line override was given for this
     /// parameter and if the parameter also had no value prior to being
@@ -140,12 +152,6 @@ impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
         F: FnOnce(AvailableValues<T>) -> Option<T> + 'a,
     {
         self.discriminator = Box::new(f);
-        self
-    }
-
-    /// Sets the range for the parameter.
-    pub fn range(mut self, range: T::Range) -> Self {
-        self.options.ranges = range.into();
         self
     }
 
@@ -208,6 +214,60 @@ impl<'a, T: ParameterVariant> ParameterBuilder<'a, T> {
     }
 }
 
+impl<T: ParameterVariant> ParameterBuilder<'_, T> {
+    /// Sets the range for the parameter, in the terms of its own type.
+    ///
+    /// Only available where the type describes a range of its own, which is what keeps the bounds
+    /// in the units the parameter is read back in and makes a literal that does not fit a compile
+    /// error. A parameter declared with a [`ParameterConversion`] has no `Range` to name and uses
+    /// [`Self::stored_range`] instead.
+    pub fn range(mut self, range: T::Range) -> Self {
+        self.options.ranges = range.into();
+        self
+    }
+}
+
+impl<T, W: StoredType> ParameterBuilder<'_, T, W> {
+    /// Sets the range for the parameter, in the terms its conversion stores it in.
+    ///
+    /// This is for a parameter declared with a [`ParameterConversion`]. [`Self::range`] is the
+    /// one for a type that describes a range of its own.
+    ///
+    /// ```
+    /// # use rclrs::*;
+    /// # use std::time::Duration;
+    /// # let node = Context::default().create_basic_executor().create_node("stored_range")?;
+    /// let seconds = ParameterConversion::double(Duration::as_secs_f64, Duration::try_from_secs_f64);
+    /// let timeout = node
+    ///     .declare_parameter_with("timeout", seconds)
+    ///     .default(Duration::from_secs(1))
+    ///     .stored_range(ParameterRange { lower: Some(0.0), upper: Some(5.0), step: None })
+    ///     .mandatory()?;
+    /// # Ok::<(), RclrsError>(())
+    /// ```
+    ///
+    /// A range of any other type does not compile. The value here is stored as a double, so its
+    /// bounds cannot be integers:
+    ///
+    /// ```compile_fail
+    /// # use rclrs::*;
+    /// # use std::time::Duration;
+    /// # let node = Context::default().create_basic_executor().create_node("stored_range")?;
+    /// let seconds = ParameterConversion::double(Duration::as_secs_f64, Duration::try_from_secs_f64);
+    /// let timeout = node
+    ///     .declare_parameter_with("timeout", seconds)
+    ///     .default(Duration::from_secs(1))
+    ///     .stored_range(ParameterRange { lower: Some(0), upper: Some(5), step: None })
+    ///     .mandatory()?;
+    /// # Ok::<(), RclrsError>(())
+    /// ```
+    pub fn stored_range(mut self, range: impl Into<W::Range>) -> Self {
+        let range: W::Range = range.into();
+        self.options.ranges = range.into();
+        self
+    }
+}
+
 impl<T> ParameterBuilder<'_, Arc<[T]>>
 where
     Arc<[T]>: ParameterVariant,
@@ -259,8 +319,17 @@ pub struct AvailableValues<'a, T> {
 pub fn default_initial_value_discriminator<T: ParameterVariant>(
     available: AvailableValues<T>,
 ) -> Option<T> {
+    discriminate_by_preference(available, &ParameterConversion::<T>::of_variant())
+}
+
+/// The body of [`default_initial_value_discriminator`], for a parameter whose conversion is not
+/// the one its type describes for itself and so cannot be reached through [`ParameterVariant`].
+fn discriminate_by_preference<T: 'static>(
+    available: AvailableValues<T>,
+    conversion: &ParameterConversion<T>,
+) -> Option<T> {
     if let Some(prior) = available.prior_value {
-        if available.ranges.in_range(&prior.clone().into()) {
+        if available.ranges.in_range(&conversion.to_value(&prior)) {
             return Some(prior);
         }
     }
@@ -272,7 +341,7 @@ pub fn default_initial_value_discriminator<T: ParameterVariant>(
 
 type DiscriminatorFunction<'a, T> = Box<dyn FnOnce(AvailableValues<T>) -> Option<T> + 'a>;
 
-impl<T: ParameterVariant> ParameterBuilder<'_, T> {
+impl<T: Clone + Send + Sync + 'static, W> ParameterBuilder<'_, T, W> {
     /// Chooses the initial value, checks it, and makes the parameter available under its name.
     ///
     /// Every kind of handle is declared through here. The kind is an argument because it is only
@@ -297,6 +366,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
 
         // This checks the initial value in the same way as every later one
         let cell = Arc::new(ParameterCell::new(
+            self.conversion,
             self.options,
             handle.is_read_only(),
             self.validate,
@@ -338,7 +408,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
             self.interface.override_map.get(&*self.name).cloned()
         };
 
-        let override_value = Self::convert_available(
+        let override_value = self.convert_available(
             override_value,
             DeclarationError::OverrideValueTypeMismatch,
             DeclarationError::InvalidOverrideValue,
@@ -347,7 +417,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
         // The value that was set before this declaration
         let prior_value = self.interface.undeclared_value(&self.name)?;
 
-        let prior_value = Self::convert_available(
+        let prior_value = self.convert_available(
             prior_value,
             DeclarationError::PriorValueTypeMismatch,
             DeclarationError::InvalidPriorValue,
@@ -366,6 +436,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
     /// It fails with `wrong_type` if the value has another ROS 2 type. If the ROS 2 type is right
     /// but the type of the parameter refuses the value, it fails with `invalid` and the reason.
     fn convert_available(
+        &self,
         value: Option<ParameterValue>,
         wrong_type: DeclarationError,
         invalid: fn(String) -> DeclarationError,
@@ -374,7 +445,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
             return Ok(None);
         };
 
-        match convert(value) {
+        match self.conversion.convert(value) {
             Ok(value) => Ok(Some(value)),
             Err(ParameterValueError::Invalid(reason)) => Err(invalid(reason)),
             // The only other way to fail is that the value has another ROS 2 type
@@ -421,7 +492,7 @@ struct Declaration<T> {
     cell: Arc<ParameterCell<T>>,
 }
 
-impl<T: ParameterVariant> Declaration<T> {
+impl<T: Clone + Send + Sync + 'static> Declaration<T> {
     /// A copy of the value of a parameter that cannot be unset.
     fn value(&self) -> T {
         self.cell
@@ -440,10 +511,12 @@ impl<T> Drop for Declaration<T> {
     }
 }
 
-impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for OptionalParameter<T> {
+impl<T: Clone + Send + Sync + 'static, W> TryFrom<ParameterBuilder<'_, T, W>>
+    for OptionalParameter<T>
+{
     type Error = DeclarationError;
 
-    fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
+    fn try_from(builder: ParameterBuilder<T, W>) -> Result<Self, Self::Error> {
         Ok(Self {
             declaration: builder.declare(HandleKind::Optional)?,
         })
@@ -457,7 +530,7 @@ pub struct MandatoryParameter<T> {
     declaration: Declaration<T>,
 }
 
-impl<T: ParameterVariant + Debug> Debug for MandatoryParameter<T> {
+impl<T: Clone + Debug + Send + Sync + 'static> Debug for MandatoryParameter<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MandatoryParameter")
             .field("name", &self.declaration.name)
@@ -467,10 +540,12 @@ impl<T: ParameterVariant + Debug> Debug for MandatoryParameter<T> {
     }
 }
 
-impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for MandatoryParameter<T> {
+impl<T: Clone + Send + Sync + 'static, W> TryFrom<ParameterBuilder<'_, T, W>>
+    for MandatoryParameter<T>
+{
     type Error = DeclarationError;
 
-    fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
+    fn try_from(builder: ParameterBuilder<T, W>) -> Result<Self, Self::Error> {
         Ok(Self {
             declaration: builder.declare(HandleKind::Mandatory)?,
         })
@@ -484,7 +559,7 @@ pub struct OptionalParameter<T> {
     declaration: Declaration<T>,
 }
 
-impl<T: ParameterVariant + Debug> Debug for OptionalParameter<T> {
+impl<T: Clone + Debug + Send + Sync + 'static> Debug for OptionalParameter<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OptionalParameter")
             .field("name", &self.declaration.name)
@@ -501,7 +576,7 @@ pub struct ReadOnlyParameter<T> {
     declaration: Declaration<T>,
 }
 
-impl<T: ParameterVariant + Debug> Debug for ReadOnlyParameter<T> {
+impl<T: Clone + Debug + Send + Sync + 'static> Debug for ReadOnlyParameter<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReadOnlyParameter")
             .field("name", &self.declaration.name)
@@ -510,10 +585,12 @@ impl<T: ParameterVariant + Debug> Debug for ReadOnlyParameter<T> {
     }
 }
 
-impl<T: ParameterVariant> TryFrom<ParameterBuilder<'_, T>> for ReadOnlyParameter<T> {
+impl<T: Clone + Send + Sync + 'static, W> TryFrom<ParameterBuilder<'_, T, W>>
+    for ReadOnlyParameter<T>
+{
     type Error = DeclarationError;
 
-    fn try_from(builder: ParameterBuilder<T>) -> Result<Self, Self::Error> {
+    fn try_from(builder: ParameterBuilder<T, W>) -> Result<Self, Self::Error> {
         Ok(Self {
             declaration: builder.declare(HandleKind::ReadOnly)?,
         })
@@ -725,7 +802,7 @@ impl From<ParameterValueError> for WriteError {
     }
 }
 
-impl<T: ParameterVariant> MandatoryParameter<T> {
+impl<T: Clone + Send + Sync + 'static> MandatoryParameter<T> {
     /// Returns a clone of the most recent value of the parameter.
     pub fn get(&self) -> T {
         self.declaration.value()
@@ -771,14 +848,14 @@ impl<T: ParameterVariant> MandatoryParameter<T> {
     }
 }
 
-impl<T: ParameterVariant> ReadOnlyParameter<T> {
+impl<T: Clone + Send + Sync + 'static> ReadOnlyParameter<T> {
     /// Returns a clone of the most recent value of the parameter.
     pub fn get(&self) -> T {
         self.declaration.value()
     }
 }
 
-impl<T: ParameterVariant> OptionalParameter<T> {
+impl<T: Clone + Send + Sync + 'static> OptionalParameter<T> {
     /// Returns a clone of the most recent value of the parameter.
     pub fn get(&self) -> Option<T> {
         self.declaration.cell.get()
@@ -968,12 +1045,26 @@ impl Parameters<'_> {
     ///
     /// Returns `Some(T)` if a parameter of the requested type exists, `None` otherwise.
     pub fn get<T: ParameterVariant>(&self, name: &str) -> Option<T> {
+        self.get_with(name, &ParameterConversion::<T>::of_variant())
+    }
+
+    /// Tries to read a parameter, converting it with `conversion` rather than through the type.
+    ///
+    /// A parameter declared with a conversion of its own is reachable only this way, since its
+    /// type need not implement [`ParameterVariant`] at all. The conversion given here does not
+    /// have to be the one the parameter was declared with: this reads whatever is stored and
+    /// interprets it, which is the same freedom [`Self::get`] has over a type.
+    pub fn get_with<T: 'static, W>(
+        &self,
+        name: &str,
+        conversion: &ParameterConversion<T, W>,
+    ) -> Option<T> {
         let value = {
             let map = self.interface.parameter_map.lock().unwrap();
             map.storage.get(name)?.value()?
         };
 
-        value.try_into().ok()
+        conversion.from_value(value).ok()
     }
 
     /// Tries to set a parameter with the requested value.
@@ -994,7 +1085,22 @@ impl Parameters<'_> {
         name: impl Into<Arc<str>>,
         value: T,
     ) -> Result<(), ParameterValueError> {
-        let written = ParameterMap::write(&self.interface.parameter_map, name.into(), value.into());
+        self.set_with(name, value, &ParameterConversion::<T>::of_variant())
+    }
+
+    /// Tries to set a parameter, converting the value with `conversion` rather than through the
+    /// type.
+    ///
+    /// The counterpart of [`Self::get_with`], and the only way to write a parameter whose type
+    /// does not implement [`ParameterVariant`].
+    pub fn set_with<T: 'static, W>(
+        &self,
+        name: impl Into<Arc<str>>,
+        value: T,
+        conversion: &ParameterConversion<T, W>,
+    ) -> Result<(), ParameterValueError> {
+        let value = conversion.to_value(&value);
+        let written = ParameterMap::write(&self.interface.parameter_map, name.into(), value);
 
         match written {
             Ok(notify) => {
@@ -1043,18 +1149,38 @@ impl ParameterInterface {
         &'a self,
         name: Arc<str>,
     ) -> ParameterBuilder<'a, T> {
+        self.declare_with(name, ParameterConversion::<T>::of_variant())
+    }
+
+    /// Starts the declaration of a parameter whose type is described by `conversion`. The range is the
+    /// one that the conversion comes with, until the builder is given another.
+    pub(crate) fn declare_with<T: Clone + Send + Sync + 'static, W>(
+        &self,
+        name: Arc<str>,
+        conversion: ParameterConversion<T, W>,
+    ) -> ParameterBuilder<'_, T, W> {
+        let conversion = conversion.erase();
+
+        // The default discriminator range-checks the prior value, which it can only do through
+        // the conversion, so it captures one rather than reaching for the type's own.
+        let for_discriminator = conversion.clone();
+
         ParameterBuilder {
             name,
             default_value: None,
             ignore_override: false,
             discard_mismatching_prior_value: false,
-            discriminator: Box::new(default_initial_value_discriminator::<T>),
+            discriminator: Box::new(move |available| {
+                discriminate_by_preference(available, &for_discriminator)
+            }),
             options: ParameterOptions {
-                ranges: T::Range::default().into(),
+                ranges: conversion.ranges().clone(),
                 ..Default::default()
             },
+            conversion,
             interface: self,
             validate: None,
+            stored: PhantomData,
         }
     }
 

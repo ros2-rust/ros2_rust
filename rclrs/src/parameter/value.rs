@@ -57,7 +57,7 @@ pub enum ParameterValue {
 
 /// Describes the parameter's type. Similar to `ParameterValue` but also includes a `Dynamic`
 /// variant for dynamic parameters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ParameterKind {
     /// A boolean parameter.
     Bool,
