@@ -100,14 +100,6 @@ impl<A: Action> RequestedGoal<A> {
             .unwrap()
             .insert(*handle.goal_id(), Arc::clone(&handle));
 
-        self.accepted = true;
-        if let Err(err) = self.send_goal_response() {
-            log_error!(
-                "requested_goal.try_accept",
-                "Failed to send an action goal acceptance response: {err}",
-            );
-        }
-
         let live = Arc::new(LiveActionServerGoal::new(
             handle,
             Arc::clone(&self.board.handle),
@@ -115,12 +107,21 @@ impl<A: Action> RequestedGoal<A> {
         ));
 
         // Add the live goal to the goal board so the action server executor can
-        // interact with it.
+        // interact with it. This has to happen before the client is told about the
+        // goal, or a cancellation that arrives right away would be rejected.
         self.board
             .live_goals
             .lock()
             .unwrap()
             .insert(self.uuid, Arc::downgrade(&live));
+
+        self.accepted = true;
+        if let Err(err) = self.send_goal_response() {
+            log_error!(
+                "requested_goal.try_accept",
+                "Failed to send an action goal acceptance response: {err}",
+            );
+        }
 
         Ok(AcceptedGoal::new(live))
     }
