@@ -521,6 +521,7 @@ unsafe extern "C" {
         new_size: usize,
     ) -> rcutils_ret_t;
 }
+pub type rmw_ret_t = i32;
 pub type rcutils_time_point_value_t = i64;
 pub type rcutils_duration_value_t = i64;
 unsafe extern "C" {
@@ -760,7 +761,6 @@ pub struct rmw_requested_deadline_missed_status_s {
     pub total_count_change: i32,
 }
 pub type rmw_requested_deadline_missed_status_t = rmw_requested_deadline_missed_status_s;
-pub type rmw_ret_t = i32;
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub enum rmw_automatic_discovery_range_e {
@@ -7661,7 +7661,7 @@ unsafe extern "C" {
     pub fn rcl_send_response(
         service: *const rcl_service_t,
         response_header: *mut rmw_request_id_t,
-        ros_response: *mut ::std::os::raw::c_void,
+        ros_response: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
 }
 unsafe extern "C" {
@@ -7705,18 +7705,138 @@ unsafe extern "C" {
         introspection_state: rcl_service_introspection_state_t,
     ) -> rcl_ret_t;
 }
-pub type rosidl_runtime_c__bound_handle_function = ::std::option::Option<
-    unsafe extern "C" fn(
-        arg1: *const rosidl_runtime_c__Sequence__bound,
-        arg2: *const ::std::os::raw::c_char,
-    ) -> *const rosidl_runtime_c__Sequence__bound,
->;
 #[repr(C)]
 #[derive(Debug)]
-pub struct rosidl_runtime_c__Sequence__bound {
-    pub typesupport_identifier: *const ::std::os::raw::c_char,
-    pub data: *const ::std::os::raw::c_void,
-    pub func: rosidl_runtime_c__bound_handle_function,
+pub struct rcl_timer_impl_s {
+    _unused: [u8; 0],
+}
+pub type rcl_timer_impl_t = rcl_timer_impl_s;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_timer_s {
+    pub impl_: *mut rcl_timer_impl_t,
+}
+pub type rcl_timer_t = rcl_timer_s;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_timer_on_reset_callback_data_s {
+    pub on_reset_callback: rcl_event_callback_t,
+    pub user_data: *const ::std::os::raw::c_void,
+    pub reset_counter: usize,
+}
+pub type rcl_timer_on_reset_callback_data_t = rcl_timer_on_reset_callback_data_s;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_timer_call_info_s {
+    pub expected_call_time: rcl_time_point_value_t,
+    pub actual_call_time: rcl_time_point_value_t,
+}
+pub type rcl_timer_call_info_t = rcl_timer_call_info_s;
+pub type rcl_timer_callback_t =
+    ::std::option::Option<unsafe extern "C" fn(arg1: *mut rcl_timer_t, arg2: i64, arg3: usize)>;
+unsafe extern "C" {
+    pub fn rcl_get_zero_initialized_timer() -> rcl_timer_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_init2(
+        timer: *mut rcl_timer_t,
+        clock: *mut rcl_clock_t,
+        context: *mut rcl_context_t,
+        period: i64,
+        callback: rcl_timer_callback_t,
+        allocator: rcl_allocator_t,
+        autostart: bool,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_fini(timer: *mut rcl_timer_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_call(timer: *mut rcl_timer_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_call_with_info(
+        timer: *mut rcl_timer_t,
+        call_info: *mut rcl_timer_call_info_t,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_clock(timer: *const rcl_timer_t, clock: *mut *mut rcl_clock_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_is_ready(timer: *const rcl_timer_t, is_ready: *mut bool) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_time_until_next_call(
+        timer: *const rcl_timer_t,
+        time_until_next_call: *mut i64,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_next_call_time(
+        timer: *const rcl_timer_t,
+        next_call_time: *mut i64,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_time_since_last_call(
+        timer: *const rcl_timer_t,
+        time_since_last_call: *mut i64,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_period(timer: *const rcl_timer_t, period: *mut i64) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_exchange_period(
+        timer: *const rcl_timer_t,
+        new_period: i64,
+        old_period: *mut i64,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_callback(timer: *const rcl_timer_t) -> rcl_timer_callback_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_callback_data(timer: *const rcl_timer_t) -> usize;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_exchange_callback(
+        timer: *mut rcl_timer_t,
+        new_callback: rcl_timer_callback_t,
+    ) -> rcl_timer_callback_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_exchange_callback_data(timer: *mut rcl_timer_t, data: usize) -> usize;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_cancel(timer: *mut rcl_timer_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_is_canceled(timer: *const rcl_timer_t, is_canceled: *mut bool) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_reset(timer: *mut rcl_timer_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_allocator(timer: *const rcl_timer_t) -> *const rcl_allocator_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_get_guard_condition(timer: *const rcl_timer_t) -> *mut rcl_guard_condition_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_set_on_reset_callback(
+        timer: *const rcl_timer_t,
+        on_reset_callback: rcl_event_callback_t,
+        user_data: *const ::std::os::raw::c_void,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_timer_set_on_schedule_change_callback(
+        timer: *const rcl_timer_t,
+        on_schedule_change_callback: rcl_event_callback_t,
+        user_data: *const ::std::os::raw::c_void,
+    ) -> rcl_ret_t;
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -7774,35 +7894,212 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn rmw_event_type_is_supported(rmw_event_type: rmw_event_type_t) -> bool;
 }
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub enum rcl_publisher_event_type_e {
+    RCL_PUBLISHER_OFFERED_DEADLINE_MISSED = 0,
+    RCL_PUBLISHER_LIVELINESS_LOST = 1,
+    RCL_PUBLISHER_OFFERED_INCOMPATIBLE_QOS = 2,
+    RCL_PUBLISHER_INCOMPATIBLE_TYPE = 3,
+    RCL_PUBLISHER_MATCHED = 4,
+}
+pub use self::rcl_publisher_event_type_e as rcl_publisher_event_type_t;
+#[repr(u32)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub enum rcl_subscription_event_type_e {
+    RCL_SUBSCRIPTION_REQUESTED_DEADLINE_MISSED = 0,
+    RCL_SUBSCRIPTION_LIVELINESS_CHANGED = 1,
+    RCL_SUBSCRIPTION_REQUESTED_INCOMPATIBLE_QOS = 2,
+    RCL_SUBSCRIPTION_MESSAGE_LOST = 3,
+    RCL_SUBSCRIPTION_INCOMPATIBLE_TYPE = 4,
+    RCL_SUBSCRIPTION_MATCHED = 5,
+}
+pub use self::rcl_subscription_event_type_e as rcl_subscription_event_type_t;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_event_impl_s {
+    _unused: [u8; 0],
+}
+pub type rcl_event_impl_t = rcl_event_impl_s;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_event_s {
+    pub impl_: *mut rcl_event_impl_t,
+}
+pub type rcl_event_t = rcl_event_s;
+unsafe extern "C" {
+    pub fn rcl_get_zero_initialized_event() -> rcl_event_t;
+}
+unsafe extern "C" {
+    pub fn rcl_publisher_event_init(
+        event: *mut rcl_event_t,
+        publisher: *const rcl_publisher_t,
+        event_type: rcl_publisher_event_type_t,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_subscription_event_init(
+        event: *mut rcl_event_t,
+        subscription: *const rcl_subscription_t,
+        event_type: rcl_subscription_event_type_t,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_take_event(
+        event: *const rcl_event_t,
+        event_info: *mut ::std::os::raw::c_void,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_event_fini(event: *mut rcl_event_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_event_get_rmw_handle(event: *const rcl_event_t) -> *mut rmw_event_t;
+}
+unsafe extern "C" {
+    pub fn rcl_event_is_valid(event: *const rcl_event_t) -> bool;
+}
+unsafe extern "C" {
+    pub fn rcl_publisher_event_type_is_supported(event_type: rcl_publisher_event_type_t) -> bool;
+}
+unsafe extern "C" {
+    pub fn rcl_subscription_event_type_is_supported(
+        event_type: rcl_subscription_event_type_t,
+    ) -> bool;
+}
+unsafe extern "C" {
+    pub fn rcl_event_set_callback(
+        event: *const rcl_event_t,
+        callback: rcl_event_callback_t,
+        user_data: *const ::std::os::raw::c_void,
+    ) -> rcl_ret_t;
+}
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_wait_set_impl_s {
+    _unused: [u8; 0],
+}
+pub type rcl_wait_set_impl_t = rcl_wait_set_impl_s;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rcl_wait_set_s {
+    pub subscriptions: *mut *const rcl_subscription_t,
+    pub size_of_subscriptions: usize,
+    pub guard_conditions: *mut *const rcl_guard_condition_t,
+    pub size_of_guard_conditions: usize,
+    pub timers: *mut *const rcl_timer_t,
+    pub size_of_timers: usize,
+    pub clients: *mut *const rcl_client_t,
+    pub size_of_clients: usize,
+    pub services: *mut *const rcl_service_t,
+    pub size_of_services: usize,
+    pub events: *mut *const rcl_event_t,
+    pub size_of_events: usize,
+    pub impl_: *mut rcl_wait_set_impl_t,
+}
+pub type rcl_wait_set_t = rcl_wait_set_s;
+unsafe extern "C" {
+    pub fn rcl_get_zero_initialized_wait_set() -> rcl_wait_set_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_init(
+        wait_set: *mut rcl_wait_set_t,
+        number_of_subscriptions: usize,
+        number_of_guard_conditions: usize,
+        number_of_timers: usize,
+        number_of_clients: usize,
+        number_of_services: usize,
+        number_of_events: usize,
+        context: *mut rcl_context_t,
+        allocator: rcl_allocator_t,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_fini(wait_set: *mut rcl_wait_set_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_get_allocator(
+        wait_set: *const rcl_wait_set_t,
+        allocator: *mut rcl_allocator_t,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_subscription(
+        wait_set: *mut rcl_wait_set_t,
+        subscription: *const rcl_subscription_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_clear(wait_set: *mut rcl_wait_set_t) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_resize(
+        wait_set: *mut rcl_wait_set_t,
+        subscriptions_size: usize,
+        guard_conditions_size: usize,
+        timers_size: usize,
+        clients_size: usize,
+        services_size: usize,
+        events_size: usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_guard_condition(
+        wait_set: *mut rcl_wait_set_t,
+        guard_condition: *const rcl_guard_condition_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_timer(
+        wait_set: *mut rcl_wait_set_t,
+        timer: *const rcl_timer_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_client(
+        wait_set: *mut rcl_wait_set_t,
+        client: *const rcl_client_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_service(
+        wait_set: *mut rcl_wait_set_t,
+        service: *const rcl_service_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_add_event(
+        wait_set: *mut rcl_wait_set_t,
+        event: *const rcl_event_t,
+        index: *mut usize,
+    ) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait(wait_set: *mut rcl_wait_set_t, timeout: i64) -> rcl_ret_t;
+}
+unsafe extern "C" {
+    pub fn rcl_wait_set_is_valid(wait_set: *const rcl_wait_set_t) -> bool;
+}
+pub type rosidl_runtime_c__bound_handle_function = ::std::option::Option<
+    unsafe extern "C" fn(
+        arg1: *const rosidl_runtime_c__Sequence__bound,
+        arg2: *const ::std::os::raw::c_char,
+    ) -> *const rosidl_runtime_c__Sequence__bound,
+>;
+#[repr(C)]
+#[derive(Debug)]
+pub struct rosidl_runtime_c__Sequence__bound {
+    pub typesupport_identifier: *const ::std::os::raw::c_char,
+    pub data: *const ::std::os::raw::c_void,
+    pub func: rosidl_runtime_c__bound_handle_function,
+}
 unsafe extern "C" {
     pub fn rmw_get_default_publisher_options() -> rmw_publisher_options_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_sensor_data: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_parameters: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_services_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_parameter_events: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_rosout_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_system_default: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_best_available: rmw_qos_profile_t;
-}
-unsafe extern "C" {
-    pub static rmw_qos_profile_unknown: rmw_qos_profile_t;
 }
 #[repr(u32)]
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -8126,7 +8423,7 @@ unsafe extern "C" {
     pub fn rmw_send_response(
         service: *const rmw_service_t,
         request_header: *mut rmw_request_id_t,
-        ros_response: *mut ::std::os::raw::c_void,
+        ros_response: *const ::std::os::raw::c_void,
     ) -> rmw_ret_t;
 }
 unsafe extern "C" {
@@ -8266,323 +8563,6 @@ unsafe extern "C" {
         callback: rmw_event_callback_t,
         user_data: *const ::std::os::raw::c_void,
     ) -> rmw_ret_t;
-}
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_timer_impl_s {
-    _unused: [u8; 0],
-}
-pub type rcl_timer_impl_t = rcl_timer_impl_s;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_timer_s {
-    pub impl_: *mut rcl_timer_impl_t,
-}
-pub type rcl_timer_t = rcl_timer_s;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_timer_on_reset_callback_data_s {
-    pub on_reset_callback: rcl_event_callback_t,
-    pub user_data: *const ::std::os::raw::c_void,
-    pub reset_counter: usize,
-}
-pub type rcl_timer_on_reset_callback_data_t = rcl_timer_on_reset_callback_data_s;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_timer_call_info_s {
-    pub expected_call_time: rcl_time_point_value_t,
-    pub actual_call_time: rcl_time_point_value_t,
-}
-pub type rcl_timer_call_info_t = rcl_timer_call_info_s;
-pub type rcl_timer_callback_t =
-    ::std::option::Option<unsafe extern "C" fn(arg1: *mut rcl_timer_t, arg2: i64, arg3: usize)>;
-unsafe extern "C" {
-    pub fn rcl_get_zero_initialized_timer() -> rcl_timer_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_init2(
-        timer: *mut rcl_timer_t,
-        clock: *mut rcl_clock_t,
-        context: *mut rcl_context_t,
-        period: i64,
-        callback: rcl_timer_callback_t,
-        allocator: rcl_allocator_t,
-        autostart: bool,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_fini(timer: *mut rcl_timer_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_call(timer: *mut rcl_timer_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_call_with_info(
-        timer: *mut rcl_timer_t,
-        call_info: *mut rcl_timer_call_info_t,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_clock(timer: *const rcl_timer_t, clock: *mut *mut rcl_clock_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_is_ready(timer: *const rcl_timer_t, is_ready: *mut bool) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_time_until_next_call(
-        timer: *const rcl_timer_t,
-        time_until_next_call: *mut i64,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_next_call_time(
-        timer: *const rcl_timer_t,
-        next_call_time: *mut i64,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_time_since_last_call(
-        timer: *const rcl_timer_t,
-        time_since_last_call: *mut i64,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_period(timer: *const rcl_timer_t, period: *mut i64) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_exchange_period(
-        timer: *const rcl_timer_t,
-        new_period: i64,
-        old_period: *mut i64,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_callback(timer: *const rcl_timer_t) -> rcl_timer_callback_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_callback_data(timer: *const rcl_timer_t) -> usize;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_exchange_callback(
-        timer: *mut rcl_timer_t,
-        new_callback: rcl_timer_callback_t,
-    ) -> rcl_timer_callback_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_exchange_callback_data(timer: *mut rcl_timer_t, data: usize) -> usize;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_cancel(timer: *mut rcl_timer_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_is_canceled(timer: *const rcl_timer_t, is_canceled: *mut bool) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_reset(timer: *mut rcl_timer_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_allocator(timer: *const rcl_timer_t) -> *const rcl_allocator_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_get_guard_condition(timer: *const rcl_timer_t) -> *mut rcl_guard_condition_t;
-}
-unsafe extern "C" {
-    pub fn rcl_timer_set_on_reset_callback(
-        timer: *const rcl_timer_t,
-        on_reset_callback: rcl_event_callback_t,
-        user_data: *const ::std::os::raw::c_void,
-    ) -> rcl_ret_t;
-}
-#[repr(u32)]
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub enum rcl_publisher_event_type_e {
-    RCL_PUBLISHER_OFFERED_DEADLINE_MISSED = 0,
-    RCL_PUBLISHER_LIVELINESS_LOST = 1,
-    RCL_PUBLISHER_OFFERED_INCOMPATIBLE_QOS = 2,
-    RCL_PUBLISHER_INCOMPATIBLE_TYPE = 3,
-    RCL_PUBLISHER_MATCHED = 4,
-}
-pub use self::rcl_publisher_event_type_e as rcl_publisher_event_type_t;
-#[repr(u32)]
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
-pub enum rcl_subscription_event_type_e {
-    RCL_SUBSCRIPTION_REQUESTED_DEADLINE_MISSED = 0,
-    RCL_SUBSCRIPTION_LIVELINESS_CHANGED = 1,
-    RCL_SUBSCRIPTION_REQUESTED_INCOMPATIBLE_QOS = 2,
-    RCL_SUBSCRIPTION_MESSAGE_LOST = 3,
-    RCL_SUBSCRIPTION_INCOMPATIBLE_TYPE = 4,
-    RCL_SUBSCRIPTION_MATCHED = 5,
-}
-pub use self::rcl_subscription_event_type_e as rcl_subscription_event_type_t;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_event_impl_s {
-    _unused: [u8; 0],
-}
-pub type rcl_event_impl_t = rcl_event_impl_s;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_event_s {
-    pub impl_: *mut rcl_event_impl_t,
-}
-pub type rcl_event_t = rcl_event_s;
-unsafe extern "C" {
-    pub fn rcl_get_zero_initialized_event() -> rcl_event_t;
-}
-unsafe extern "C" {
-    pub fn rcl_publisher_event_init(
-        event: *mut rcl_event_t,
-        publisher: *const rcl_publisher_t,
-        event_type: rcl_publisher_event_type_t,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_subscription_event_init(
-        event: *mut rcl_event_t,
-        subscription: *const rcl_subscription_t,
-        event_type: rcl_subscription_event_type_t,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_take_event(
-        event: *const rcl_event_t,
-        event_info: *mut ::std::os::raw::c_void,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_event_fini(event: *mut rcl_event_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_event_get_rmw_handle(event: *const rcl_event_t) -> *mut rmw_event_t;
-}
-unsafe extern "C" {
-    pub fn rcl_event_is_valid(event: *const rcl_event_t) -> bool;
-}
-unsafe extern "C" {
-    pub fn rcl_publisher_event_type_is_supported(event_type: rcl_publisher_event_type_t) -> bool;
-}
-unsafe extern "C" {
-    pub fn rcl_subscription_event_type_is_supported(
-        event_type: rcl_subscription_event_type_t,
-    ) -> bool;
-}
-unsafe extern "C" {
-    pub fn rcl_event_set_callback(
-        event: *const rcl_event_t,
-        callback: rcl_event_callback_t,
-        user_data: *const ::std::os::raw::c_void,
-    ) -> rcl_ret_t;
-}
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_wait_set_impl_s {
-    _unused: [u8; 0],
-}
-pub type rcl_wait_set_impl_t = rcl_wait_set_impl_s;
-#[repr(C)]
-#[derive(Debug)]
-pub struct rcl_wait_set_s {
-    pub subscriptions: *mut *const rcl_subscription_t,
-    pub size_of_subscriptions: usize,
-    pub guard_conditions: *mut *const rcl_guard_condition_t,
-    pub size_of_guard_conditions: usize,
-    pub timers: *mut *const rcl_timer_t,
-    pub size_of_timers: usize,
-    pub clients: *mut *const rcl_client_t,
-    pub size_of_clients: usize,
-    pub services: *mut *const rcl_service_t,
-    pub size_of_services: usize,
-    pub events: *mut *const rcl_event_t,
-    pub size_of_events: usize,
-    pub impl_: *mut rcl_wait_set_impl_t,
-}
-pub type rcl_wait_set_t = rcl_wait_set_s;
-unsafe extern "C" {
-    pub fn rcl_get_zero_initialized_wait_set() -> rcl_wait_set_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_init(
-        wait_set: *mut rcl_wait_set_t,
-        number_of_subscriptions: usize,
-        number_of_guard_conditions: usize,
-        number_of_timers: usize,
-        number_of_clients: usize,
-        number_of_services: usize,
-        number_of_events: usize,
-        context: *mut rcl_context_t,
-        allocator: rcl_allocator_t,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_fini(wait_set: *mut rcl_wait_set_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_get_allocator(
-        wait_set: *const rcl_wait_set_t,
-        allocator: *mut rcl_allocator_t,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_subscription(
-        wait_set: *mut rcl_wait_set_t,
-        subscription: *const rcl_subscription_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_clear(wait_set: *mut rcl_wait_set_t) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_resize(
-        wait_set: *mut rcl_wait_set_t,
-        subscriptions_size: usize,
-        guard_conditions_size: usize,
-        timers_size: usize,
-        clients_size: usize,
-        services_size: usize,
-        events_size: usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_guard_condition(
-        wait_set: *mut rcl_wait_set_t,
-        guard_condition: *const rcl_guard_condition_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_timer(
-        wait_set: *mut rcl_wait_set_t,
-        timer: *const rcl_timer_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_client(
-        wait_set: *mut rcl_wait_set_t,
-        client: *const rcl_client_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_service(
-        wait_set: *mut rcl_wait_set_t,
-        service: *const rcl_service_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_add_event(
-        wait_set: *mut rcl_wait_set_t,
-        event: *const rcl_event_t,
-        index: *mut usize,
-    ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait(wait_set: *mut rcl_wait_set_t, timeout: i64) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub fn rcl_wait_set_is_valid(wait_set: *const rcl_wait_set_t) -> bool;
 }
 #[repr(C)]
 #[derive(Debug)]
@@ -9025,7 +9005,7 @@ unsafe extern "C" {
     pub fn rcl_action_send_goal_response(
         action_server: *const rcl_action_server_t,
         response_header: *mut rmw_request_id_t,
-        ros_goal_response: *mut ::std::os::raw::c_void,
+        ros_goal_response: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
 }
 unsafe extern "C" {
@@ -9063,7 +9043,7 @@ unsafe extern "C" {
     pub fn rcl_action_send_result_response(
         action_server: *const rcl_action_server_t,
         response_header: *mut rmw_request_id_t,
-        ros_result_response: *mut ::std::os::raw::c_void,
+        ros_result_response: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
 }
 unsafe extern "C" {
@@ -9095,7 +9075,7 @@ unsafe extern "C" {
     pub fn rcl_action_send_cancel_response(
         action_server: *const rcl_action_server_t,
         response_header: *mut rmw_request_id_t,
-        ros_cancel_response: *mut ::std::os::raw::c_void,
+        ros_cancel_response: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
 }
 unsafe extern "C" {
@@ -9166,9 +9146,6 @@ unsafe extern "C" {
         callback: rcl_event_callback_t,
         user_data: *const ::std::os::raw::c_void,
     ) -> rcl_ret_t;
-}
-unsafe extern "C" {
-    pub static rcl_action_qos_profile_status_default: rmw_qos_profile_t;
 }
 unsafe extern "C" {
     pub fn rcl_action_get_client_names_and_types_by_node(
