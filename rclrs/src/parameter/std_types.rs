@@ -8,11 +8,13 @@
 //! The conversion from a stored value can fail, since not every `i64` fits a `u16`. A parameter
 //! refuses such a value when it is set, with a reason that says what does fit.
 //!
+//! Each of these types also has a `Vec` form, and so do `bool`, `i64` and `f64`.
+//!
 //! `u64`, `usize`, `i128` and `u128` are left out on purpose. ROS 2 stores an integer as an `i64`,
 //! so their largest values do not fit, and the conversion to a [`ParameterValue`] cannot fail. It
 //! would have to change the value or panic.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use super::{
     ParameterKind, ParameterRange, ParameterRanges, ParameterValue, ParameterValueError,
@@ -220,6 +222,130 @@ impl ParameterVariant for PathBuf {
 }
 
 // -----------------------------------------------------------------------------
+// Lists
+// -----------------------------------------------------------------------------
+//
+// Stored as the ROS 2 array that belongs to the type of the elements. A `Vec<u16>` is an array of
+// integers, for example, and each of its elements has to fit a `u16`.
+
+/// Implements [`ParameterVariant`] for a `Vec` of a type that can be a parameter itself.
+///
+/// - `$item` is the type of an element, such as `u16`.
+/// - `$array` is the ROS 2 type of the whole list, such as `IntegerArray`.
+/// - `$scalar` is the ROS 2 type of a single element, such as `Integer`.
+/// - `$to_stored` converts an element to what the array holds, such as an `i64`.
+macro_rules! vec_parameter {
+    ($($item:ty => $array:ident of $scalar:ident, $to_stored:expr;)*) => { $(
+        impl From<Vec<$item>> for ParameterValue {
+            fn from(items: Vec<$item>) -> Self {
+                ParameterValue::$array(items.into_iter().map($to_stored).collect())
+            }
+        }
+
+        impl TryFrom<ParameterValue> for Vec<$item> {
+            type Error = ParameterValueError;
+
+            fn try_from(value: ParameterValue) -> Result<Self, Self::Error> {
+                let ParameterValue::$array(items) = value else {
+                    return Err(ParameterValueError::TypeMismatch);
+                };
+
+                // Each element goes through the conversion of a single value, so both accept
+                // the same values
+                let convert = |(index, item): (usize, &_)| {
+                    <$item>::try_from(ParameterValue::$scalar(Clone::clone(item)))
+                        .map_err(|error| element_error(index, error))
+                };
+
+                items.iter().enumerate().map(convert).collect()
+            }
+        }
+
+        impl ParameterVariant for Vec<$item> {
+            type Range = ();
+
+            fn kind() -> ParameterKind {
+                ParameterKind::$array
+            }
+
+            fn type_constraints() -> Option<Arc<str>> {
+                element_limits::<$item>()
+            }
+        }
+    )* };
+}
+
+vec_parameter! {
+    bool => BoolArray of Bool, bool::from;
+    i8 => IntegerArray of Integer, i64::from;
+    i16 => IntegerArray of Integer, i64::from;
+    i32 => IntegerArray of Integer, i64::from;
+    i64 => IntegerArray of Integer, i64::from;
+    u16 => IntegerArray of Integer, i64::from;
+    u32 => IntegerArray of Integer, i64::from;
+    f32 => DoubleArray of Double, widen;
+    f64 => DoubleArray of Double, f64::from;
+    String => StringArray of String, Arc::from;
+    PathBuf => StringArray of String, |path: PathBuf| path.to_string_lossy().into();
+}
+
+/// Says which element of a list was refused, since a list can be long.
+fn element_error(index: usize, error: ParameterValueError) -> ParameterValueError {
+    let reason = match error {
+        ParameterValueError::Invalid(reason) => reason,
+        other => other.to_string(),
+    };
+
+    ParameterValueError::Invalid(format!("element {index}: {reason}"))
+}
+
+/// Describes the limits of the elements of a list, if their type has any.
+///
+/// A single value has its limits in the range of its descriptor. ROS 2 has no ranges for arrays,
+/// so for a list they are only shown as text.
+fn element_limits<T: ParameterVariant>() -> Option<Arc<str>> {
+    let ranges: ParameterRanges = T::Range::default().into();
+    let (integer_range, _) = ranges.to_descriptor_ranges();
+
+    let limits = integer_range.first()?;
+    let text = format!("every element {}..={}", limits.from_value, limits.to_value);
+
+    Some(text.into())
+}
+
+// -----------------------------------------------------------------------------
+// Lists of bytes
+// -----------------------------------------------------------------------------
+//
+// The exception among the lists. ROS 2 has a type for bytes, so a `Vec<u8>` is stored as a byte
+// array and not as an array of integers. Every byte fits, so there is nothing to check.
+
+impl From<Vec<u8>> for ParameterValue {
+    fn from(bytes: Vec<u8>) -> Self {
+        ParameterValue::ByteArray(bytes.into())
+    }
+}
+
+impl TryFrom<ParameterValue> for Vec<u8> {
+    type Error = ParameterValueError;
+
+    fn try_from(value: ParameterValue) -> Result<Self, Self::Error> {
+        match value {
+            ParameterValue::ByteArray(bytes) => Ok(bytes.to_vec()),
+            _ => Err(ParameterValueError::TypeMismatch),
+        }
+    }
+}
+
+impl ParameterVariant for Vec<u8> {
+    type Range = ();
+
+    fn kind() -> ParameterKind {
+        ParameterKind::ByteArray
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Tests
 // -----------------------------------------------------------------------------
 
@@ -333,5 +459,43 @@ mod tests {
         assert!(all.set("gain", 0.85f64).is_err());
 
         assert_eq!(gain.get(), 0.9);
+    }
+
+    #[test]
+    fn test_lists_survive_the_conversion() {
+        assert_eq!(round_trip(vec![true, false]), [true, false]);
+        assert_eq!(round_trip(vec![0u16, 65535]), [0, 65535]);
+        assert_eq!(round_trip(vec![0.1f32, -2.5]), [0.1, -2.5]);
+        assert_eq!(round_trip(vec![String::from("left")]), ["left"]);
+        assert_eq!(
+            round_trip(vec![PathBuf::from("/dev")]),
+            [PathBuf::from("/dev")]
+        );
+
+        assert_eq!(round_trip(vec![0u8, 255]), [0, 255]);
+        assert_eq!(Vec::<u8>::kind(), ParameterKind::ByteArray);
+    }
+
+    #[test]
+    fn test_a_list_says_which_element_does_not_fit() {
+        let stored = ParameterValue::IntegerArray([1, 2, 70000].into());
+
+        let Err(ParameterValueError::Invalid(reason)) = Vec::<u16>::try_from(stored) else {
+            panic!("70000 is not a u16");
+        };
+
+        assert_eq!(
+            reason,
+            "element 2: 70000 is out of range for u16, which accepts 0..=65535"
+        );
+    }
+
+    #[test]
+    fn test_a_list_describes_the_limits_of_its_elements() {
+        let limits = Vec::<u16>::type_constraints();
+        assert_eq!(limits.as_deref(), Some("every element 0..=65535"));
+
+        // Every `i64` that ROS 2 can store is valid here
+        assert_eq!(Vec::<i64>::type_constraints(), None);
     }
 }
