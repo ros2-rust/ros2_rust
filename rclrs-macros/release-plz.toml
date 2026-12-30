@@ -1,0 +1,15 @@
+# rclrs-macros is a cargo workspace of its own, so release-plz runs separately for it. See
+# .github/workflows/release-plz.yml.
+#
+# rclrs depends on an exact version of this crate. The workflow adds the new version to the release
+# PR of rclrs-macros, because release-plz does not do that.
+
+[workspace]
+# The tags and releases without the name of a crate, such as v0.8.0, belong to rclrs
+git_tag_name = "{{ package }}-v{{ version }}"
+git_release_name = "{{ package }}-v{{ version }}"
+
+# Keeps the release PR apart from the one of rclrs. This cannot start with "release-plz-", because
+# the run for rclrs manages every branch that does.
+pr_branch_prefix = "rclrs-macros-release-plz-"
+pr_name = "chore(rclrs-macros): release v{{ version }}"
