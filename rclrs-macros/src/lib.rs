@@ -9,6 +9,7 @@ mod errors;
 mod options;
 mod parameter_set;
 mod parameter_variant;
+mod variant_names;
 
 /// Declares the fields of a struct as a group of ROS 2 parameters.
 ///

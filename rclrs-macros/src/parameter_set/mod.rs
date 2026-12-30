@@ -26,7 +26,8 @@ mod attrs;
 mod codegen;
 pub(crate) mod known_types;
 
-use syn::{ext::IdentExt, punctuated::Punctuated, Data, DeriveInput, Fields, Ident, Token};
+use quote::format_ident;
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, Ident, Member};
 
 use crate::errors::Errors;
 use attrs::{FieldAttrs, SetAttrs};
@@ -47,7 +48,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStrea
     }
 
     // Without fields there is nothing else to check
-    let named_fields = match named_fields(input) {
+    let fields = match named_fields(input) {
         Ok(fields) => fields,
         Err(error) => {
             errors.push(error);
@@ -56,35 +57,18 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStrea
         }
     };
 
-    // Check every field before giving up, so that all mistakes are reported at once
-    let mut fields = Vec::new();
-    for field in named_fields {
-        let attrs = FieldAttrs::parse(&field.attrs, &mut errors);
-        check_field(field, &attrs, &mut errors);
-        fields.push(Field::new(field, attrs));
-    }
-
-    // Declaring the same name twice would only fail once the node runs
-    if let Some(duplicate) = duplicate_parameter_name(&fields) {
-        errors.at(
-            duplicate.ident,
-            format!(
-                "another field of this set already declares a parameter called `{}`",
-                duplicate.name
-            ),
-        );
-    }
+    let fields = Field::collect(fields, &mut errors);
 
     // Code that is based on a mistake would only add confusing errors of its own
     errors.into_result()?;
 
-    Ok(codegen::generate(input, &set_attrs, &fields))
+    Ok(codegen::generate_struct(input, &set_attrs, &fields))
 }
 
-/// One field of the struct, with everything that is needed to declare it.
+/// One field of a set, with everything that is needed to declare it.
 pub(crate) struct Field<'a> {
     /// The name of the field in Rust.
-    pub ident: &'a Ident,
+    pub member: Member,
 
     /// Who can use the field, such as `pub`.
     pub visibility: &'a syn::Visibility,
@@ -100,26 +84,58 @@ pub(crate) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// Reads and checks all fields of a struct.
+    ///
+    /// This looks at every field before giving up, so that all mistakes are reported at once.
+    fn collect(fields: &'a Fields, errors: &mut Errors) -> Vec<Self> {
+        let mut collected = Vec::new();
+
+        for (member, field) in fields.members().zip(fields) {
+            let attrs = FieldAttrs::parse(&field.attrs, errors);
+            check_field(field, &attrs, errors);
+            collected.push(Self::new(member, field, attrs));
+        }
+
+        // Declaring the same name twice would only fail once the node runs
+        if let Some(duplicate) = duplicate_parameter_name(&collected) {
+            errors.at(
+                &duplicate.member,
+                format!(
+                    "another field already declares a parameter called `{}`",
+                    duplicate.name
+                ),
+            );
+        }
+
+        collected
+    }
+
     /// Combines a field with its options. The parameter has the name of the field unless there is a
     /// `rename`.
-    fn new(field: &'a syn::Field, attrs: FieldAttrs) -> Self {
-        let ident = field
-            .ident
-            .as_ref()
-            .expect("the struct was checked to have named fields");
-
-        let name = match &attrs.rename {
-            Some(rename) => rename.value(),
+    fn new(member: Member, field: &'a syn::Field, attrs: FieldAttrs) -> Self {
+        let name = match (&attrs.rename, &member) {
+            (Some(rename), _) => rename.value(),
             // A name such as `type` is written `r#type` in Rust, but only there
-            None => ident.unraw().to_string(),
+            (None, Member::Named(ident)) => ident.unraw().to_string(),
+            (None, Member::Unnamed(index)) => index.index.to_string(),
         };
 
         Self {
-            ident,
+            member,
             visibility: &field.vis,
             ty: &field.ty,
             name,
             attrs,
+        }
+    }
+
+    /// The name of a variable in the generated code that belongs to this field, such as
+    /// `__handle_rate`.
+    pub fn variable(&self, prefix: &str) -> Ident {
+        match &self.member {
+            // This leaves out the `r#` of a name such as `r#type`
+            Member::Named(ident) => format_ident!("{}_{}", prefix, ident),
+            Member::Unnamed(index) => format_ident!("{}_{}", prefix, index),
         }
     }
 
@@ -142,12 +158,12 @@ impl<'a> Field<'a> {
 
 /// The fields of the struct. Each of them needs a name, since that is also the name of its
 /// parameter.
-fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<syn::Field, Token![,]>> {
+fn named_fields(input: &DeriveInput) -> syn::Result<&Fields> {
     let error = |span, message| Err(syn::Error::new(span, message));
 
     match &input.data {
         Data::Struct(data) => match &data.fields {
-            Fields::Named(fields) => Ok(&fields.named),
+            Fields::Named(_) => Ok(&data.fields),
             Fields::Unnamed(fields) => error(
                 fields.paren_token.span.join(),
                 "`ParameterSet` requires named fields, because each field's name is the name of \

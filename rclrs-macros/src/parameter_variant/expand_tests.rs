@@ -229,6 +229,6 @@ fn test_rejects_unknown_options() {
     );
     rejected_with(
         r#"enum Mode { #[parameter(alias = "v")] Velocity }"#,
-        &["unknown `parameter` option `alias` for a variant"],
+        &["`alias` is not an option for a variant"],
     );
 }
