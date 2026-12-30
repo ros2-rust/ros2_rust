@@ -134,29 +134,31 @@ impl<T: ParameterVariant + PartialOrd + Default> ParameterRange<T> {
         self.lower.is_none() && self.upper.is_none() && self.step.is_none()
     }
 
+    /// Whether the value lies between the bounds, or on one of them.
+    ///
+    /// Every comparison with `NaN` is false, so this asks whether the value is inside and not
+    /// whether it is outside. That way, `NaN` is refused as soon as there is a bound.
     fn inside_boundary(&self, value: &T) -> bool {
-        if self.lower.as_ref().is_some_and(|l| value < l) {
-            return false;
-        }
-        if self.upper.as_ref().is_some_and(|u| value > u) {
-            return false;
-        }
-        true
+        let above_lower = self.lower.as_ref().is_none_or(|l| value >= l);
+        let below_upper = self.upper.as_ref().is_none_or(|u| value <= u);
+
+        above_lower && below_upper
     }
 
+    /// Checks the range itself when a parameter is declared, before any value is compared with it.
     fn validate(&self) -> Result<(), DeclarationError> {
-        if self
-            .lower
-            .as_ref()
-            .zip(self.upper.as_ref())
-            .is_some_and(|(l, u)| l > u)
-        {
-            return Err(DeclarationError::InvalidRange);
+        // Each bound has to lie within the range. This fails if the lower bound is above the upper
+        // one, and also if a bound is `NaN`.
+        let mut bounds = self.lower.iter().chain(&self.upper);
+        let bounds_are_valid = bounds.all(|bound| self.inside_boundary(bound));
+
+        let step_is_valid = self.step.as_ref().is_none_or(|s| s > &T::default());
+
+        if bounds_are_valid && step_is_valid {
+            Ok(())
+        } else {
+            Err(DeclarationError::InvalidRange)
         }
-        if self.step.as_ref().is_some_and(|s| s <= &T::default()) {
-            return Err(DeclarationError::InvalidRange);
-        }
-        Ok(())
     }
 }
 
@@ -178,9 +180,18 @@ impl ParameterRange<i64> {
 }
 
 impl ParameterRange<f64> {
-    // Same comparison function as rclcpp.
+    /// Whether two values are equal except for a small rounding error, which is allowed at the
+    /// bounds and steps of a range.
+    ///
+    /// This is the same comparison as in rclcpp, the C++ client library, except for infinity. The
+    /// allowed error grows with the values, so there infinity is close to every other number.
     fn are_close(v1: f64, v2: f64) -> bool {
         const ULP_TOL: f64 = 100.0;
+
+        if v1.is_infinite() || v2.is_infinite() {
+            return v1 == v2;
+        }
+
         (v1 - v2).abs() <= (f64::EPSILON * (v1 + v2).abs() * ULP_TOL)
     }
 
@@ -199,5 +210,62 @@ impl ParameterRange<f64> {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Context, CreateBasicExecutor, ParameterValueError};
+
+    #[test]
+    fn test_a_range_refuses_nan_and_infinity() {
+        let node = Context::default()
+            .create_basic_executor()
+            .create_node("range_nan_infinity")
+            .unwrap();
+
+        let range = |lower, upper| ParameterRange {
+            lower: Some(lower),
+            upper: Some(upper),
+            step: None,
+        };
+
+        let speed = node
+            .declare_parameter::<f64>("speed")
+            .default(0.5)
+            .range(range(0.0, 1.0))
+            .mandatory()
+            .unwrap();
+
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(matches!(
+                speed.set(value),
+                Err(ParameterValueError::OutOfRange)
+            ));
+        }
+
+        // An infinite bound allows infinity, but does not disable the other bound
+        let distance = node
+            .declare_parameter::<f64>("distance")
+            .default(0.5)
+            .range(range(0.0, f64::INFINITY))
+            .mandatory()
+            .unwrap();
+
+        assert!(distance.set(f64::INFINITY).is_ok());
+        assert!(distance.set(-5.0).is_err());
+
+        // Nothing can be compared with a bound that is NaN
+        let invalid = node
+            .declare_parameter::<f64>("invalid")
+            .default(0.5)
+            .range(range(0.0, f64::NAN))
+            .mandatory();
+
+        assert!(matches!(
+            invalid.err(),
+            Some(DeclarationError::InvalidRange)
+        ));
     }
 }
