@@ -51,50 +51,56 @@ impl Waitable {
         match self.primitive.kind() {
             RclPrimitiveKind::Subscription => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.subscriptions.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.subscriptions.add(index) })
                 })
             }
             RclPrimitiveKind::GuardCondition => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.guard_conditions.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.guard_conditions.add(index) })
                 })
             }
             RclPrimitiveKind::Service => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.services.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.services.add(index) })
                 })
             }
             RclPrimitiveKind::Client => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.clients.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.clients.add(index) })
                 })
             }
             RclPrimitiveKind::Timer => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.timers.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.timers.add(index) })
                 })
             }
             RclPrimitiveKind::Event => {
                 self.index_in_wait_set.and_then(|index| {
-                    // SAFETY: Each field in the wait set is an array of points.
-                    // The dereferencing that we do is equivalent to obtaining the
-                    // element of the array at the index-th position.
-                    ReadyKind::from_ptr(unsafe { wait_set.events.add(index) })
+                    // SAFETY: Each field in the wait set is an array of pointers,
+                    // and index is this primitive's place in it. rcl_wait sets the
+                    // pointer of every primitive that is not ready to null, so the
+                    // element is checked, not the address of the element.
+                    ReadyKind::from_ptr(unsafe { *wait_set.events.add(index) })
                 })
             }
             RclPrimitiveKind::ActionServer => {
