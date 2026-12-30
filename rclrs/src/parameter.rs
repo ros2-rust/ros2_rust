@@ -1035,7 +1035,8 @@ pub enum DeclarationError {
     /// The initial value that was selected is out of range.
     InitialValueOutOfRange,
     /// The range that was given to the declaration contains no value, because its lower bound is
-    /// above its upper bound, or it has a bound that is `NaN` or a step that is not positive.
+    /// above its upper bound, or it has a bound that is `NaN`, a step that is not positive or a
+    /// step without a lower bound to start from.
     InvalidRange,
     /// The initial value was rejected, either by the custom validation callback or because it
     /// would not convert back once stored.
@@ -1058,7 +1059,7 @@ impl std::fmt::Display for DeclarationError {
             DeclarationError::InvalidOverrideValue(reason) => write!(f, "the override value that was provided is not valid for this parameter: {reason}"),
             DeclarationError::InvalidPriorValue(reason) => write!(f, "the value that the parameter was already set to is not valid for this parameter: {reason}"),
             DeclarationError::InitialValueOutOfRange => write!(f, "the initial value that was selected is out of range"),
-            DeclarationError::InvalidRange => write!(f, "an invalid range was provided to a parameter declaration (i.e. lower bound > higher bound, a bound that is NaN, or a step that is not positive)"),
+            DeclarationError::InvalidRange => write!(f, "an invalid range was provided to a parameter declaration (i.e. lower bound > higher bound, a bound that is NaN, or a step that is not positive or has no lower bound to start from)"),
             DeclarationError::InitialValueRejected(reason) => write!(f, "the initial value was rejected: {reason}"),
         }
     }

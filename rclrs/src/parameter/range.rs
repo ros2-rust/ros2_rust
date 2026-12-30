@@ -125,8 +125,12 @@ pub struct ParameterRange<T: ParameterVariant + PartialOrd> {
     pub lower: Option<T>,
     /// Upper limit, if set the parameter must be <= u.
     pub upper: Option<T>,
-    /// Step size, if set and `lower` is set the parameter must be within an integer number of
-    /// steps of size `step` from `lower`, or equal to the upper limit if set.
+    /// Step size, if set the parameter must be within an integer number of steps of size `step`
+    /// from `lower`, or equal to the upper limit if set.
+    ///
+    /// A step needs a lower limit, because that is where ROS 2 starts counting. Declaring a
+    /// parameter with a step and no lower limit fails with [`DeclarationError::InvalidRange`].
+    ///
     /// Example:
     /// If lower is `Some(0)`, upper is `Some(10)` and step is `Some(3)`, acceptable values are:
     /// `[0, 3, 6, 9, 10]`.
@@ -172,7 +176,11 @@ impl<T: ParameterVariant + PartialOrd + Default> ParameterRange<T> {
         let mut bounds = self.lower.iter().chain(&self.upper);
         let bounds_are_valid = bounds.all(|bound| self.inside_boundary(bound));
 
-        let step_is_valid = self.step.as_ref().is_none_or(|s| s > &T::default());
+        // The steps start at the lower bound, so there has to be one
+        let step_is_valid = match &self.step {
+            Some(step) => self.lower.is_some() && step > &T::default(),
+            None => true,
+        };
 
         if bounds_are_valid && step_is_valid {
             Ok(())
@@ -331,6 +339,18 @@ mod tests {
 
         assert!(range.in_range(i64::MAX - 2));
         assert!(!range.in_range(i64::MAX));
+    }
+
+    #[test]
+    fn test_a_step_needs_a_lower_bound() {
+        let without_lower = ParameterRange::from(..=100).with_step(10);
+        assert_eq!(
+            without_lower.validate(),
+            Err(DeclarationError::InvalidRange)
+        );
+
+        let with_lower = ParameterRange::from(0..=100).with_step(10);
+        assert_eq!(with_lower.validate(), Ok(()));
     }
 
     #[test]
