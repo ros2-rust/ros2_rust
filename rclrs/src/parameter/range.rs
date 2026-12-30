@@ -191,7 +191,11 @@ impl ParameterRange<i64> {
             return true;
         }
         if let (Some(l), Some(s)) = (self.lower, self.step) {
-            if (value - l) % s != 0 {
+            // The distance to the lower bound may not fit an `i64`, for example if the bound is
+            // negative and another node sends a very large value
+            let distance = i128::from(value) - i128::from(l);
+
+            if distance % i128::from(s) != 0 {
                 return false;
             }
         }
@@ -319,6 +323,15 @@ impl ParameterRange<i64> {
 mod tests {
     use super::*;
     use crate::{Context, CreateBasicExecutor, ParameterValueError};
+
+    /// The distance between a negative lower bound and a large value does not fit an `i64`.
+    #[test]
+    fn test_a_step_is_checked_far_from_the_lower_bound() {
+        let range = ParameterRange::from(-10..).with_step(5);
+
+        assert!(range.in_range(i64::MAX - 2));
+        assert!(!range.in_range(i64::MAX));
+    }
 
     #[test]
     fn test_rust_ranges_convert_to_parameter_ranges() {
