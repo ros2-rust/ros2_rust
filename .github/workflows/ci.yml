@@ -123,6 +123,15 @@ jobs:
       with:
         toolchain: ${{ matrix.rust_toolchain }}
 
+    # One job is enough, otherwise the same warning shows up for every ROS distribution.
+    - name: Warn when clippy is not on the latest stable Rust
+      if: matrix.rust_toolchain == 'stable' && matrix.ros_distribution == 'jazzy'
+      run: |
+        latest=$(rustc --version | cut -d ' ' -f 2)
+        if [ "$latest" != "$CLIPPY_TOOLCHAIN" ]; then
+          echo "::warning file=.github/workflows/ci.yml,title=Clippy is outdated::CLIPPY_TOOLCHAIN is $CLIPPY_TOOLCHAIN, the latest stable Rust is $latest"
+        fi
+
     # Colcon can not be run in a venv which is required from Ubuntu Noble on
     # Removing the externally managed file
     - name: Install colcon-cargo and colcon-ros-cargo
