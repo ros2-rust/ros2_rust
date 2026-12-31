@@ -198,7 +198,7 @@ jobs:
         rust=$(rustc --version | cut -d ' ' -f 2)
         {
           echo "messages=messages-1-$ROS_DISTRO-$(sha256sum <<< "$inputs" | cut -c 1-16)"
-          echo "cargo=cargo-1-$ROS_DISTRO-$MSRV-$rust-"
+          echo "cargo=cargo-1-$ROS_DISTRO-$MSRV-$CLIPPY_TOOLCHAIN-$rust-"
           echo "week=$(date +%G-%V)"
         } >> "$GITHUB_OUTPUT"
 
@@ -318,8 +318,9 @@ jobs:
       run: |
         cd src/ros2_rust
         # The layout of the target directory depends on the version of cargo.
-        cargo clean -p rclrs -p ros-env -p rosidl_runtime_rs
-        cargo +"$MSRV" clean -p rclrs -p ros-env -p rosidl_runtime_rs
+        for toolchain in stable "$MSRV" "$CLIPPY_TOOLCHAIN"; do
+          cargo +"$toolchain" clean -p rclrs -p ros-env -p rosidl_runtime_rs
+        done
         rm -rf "$CARGO_TARGET_DIR/doc"
         du -sh "$CARGO_TARGET_DIR"
 

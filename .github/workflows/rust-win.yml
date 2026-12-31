@@ -52,7 +52,7 @@ jobs:
           # D: is faster than C: on the GitHub runners, but the SDK has C:\pixi_ws built in.
           mkdir D:\workspace\src
           mkdir D:\pixi_ws
-          cmd /c mklink /J C:\pixi_ws D:\pixi_ws
+          New-Item -ItemType Junction -Path C:\pixi_ws -Target D:\pixi_ws
           xcopy /E /I /Y /Q $env:GITHUB_WORKSPACE D:\workspace\src\ros2_rust
 
       - name: Get prebuilt ROS files and matching Pixi environment
@@ -135,7 +135,7 @@ jobs:
             ~\.cargo\registry\index
             ~\.cargo\registry\cache
             D:\workspace\build\rclrs
-          key: ${{ steps.keys.outputs.cargo }}${{ hashFiles('Cargo.toml', '*/Cargo.toml') }}-${{ steps.keys.outputs.week }}
+          key: ${{ steps.keys.outputs.cargo }}${{ hashFiles('**/Cargo.toml') }}-${{ steps.keys.outputs.week }}
           restore-keys: ${{ env.SAVE_CACHE != 'true' && steps.keys.outputs.cargo || '' }}
 
       - name: Build the message packages
@@ -161,8 +161,8 @@ jobs:
           call install\local_setup.bat || exit /b 1
           python -c "import rclpy" || exit /b 1
           rem Fail if the Rust of the Pixi environment is used instead.
-          cargo --version | findstr /C:"cargo 1.85." || exit /b 1
-          rustc --version | findstr /C:"rustc 1.85." || exit /b 1
+          cargo --version | findstr /C:"cargo %RUSTUP_TOOLCHAIN% " || exit /b 1
+          rustc --version | findstr /C:"rustc %RUSTUP_TOOLCHAIN% " || exit /b 1
           colcon build --packages-select rclrs || exit /b 1
           rem The steps below reuse what colcon compiled for rclrs.
           echo CARGO_TARGET_DIR=D:\workspace\build\rclrs>> %GITHUB_ENV%
