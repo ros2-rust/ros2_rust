@@ -5,11 +5,11 @@
 
 use std::{
     collections::HashMap,
-    ffi::CString,
-    sync::{Mutex, OnceLock},
+    ffi::{CStr, CString},
+    sync::{Mutex, OnceLock, RwLock},
 };
 
-use crate::{rcl_bindings::*, ENTITY_LIFECYCLE_MUTEX};
+use crate::{rcl_bindings::*, ToResult, ENTITY_LIFECYCLE_MUTEX};
 
 mod logging_configuration;
 pub(crate) use logging_configuration::*;
@@ -26,6 +26,10 @@ mod service;
 pub(crate) use service::LoggingService;
 
 /// log a message to rosout
+///
+/// Every logger has a severity level, and messages below that level are
+/// disabled. The format arguments of a disabled message are not evaluated, so
+/// they should not have side effects that the program relies on.
 ///
 /// # Examples
 ///
@@ -101,15 +105,68 @@ macro_rules! log {
                 return;
             }
 
-            let mut first_time = false;
-            static REMEMBER_FIRST_TIME: Once = Once::new();
-            REMEMBER_FIRST_TIME.call_once(|| first_time = true);
-
             let logger_name = params.get_logger_name();
             let severity = params.get_severity();
 
+            static REMEMBER_FIRST_TIME: Once = Once::new();
+            if matches!(params.get_occurence(), $crate::LogOccurrence::Once)
+                && REMEMBER_FIRST_TIME.is_completed()
+            {
+                // This log already happened once, so it never logs again. Exit
+                // before checking the severity, which takes a lock.
+                return;
+            }
+
+            // Create the static variables here so we get a per-instance static
+            static LAST_LOG_STEADY_TIME: OnceLock<Mutex<Instant>> = OnceLock::new();
+            static LAST_LOG_SYSTEM_TIME: OnceLock<Mutex<SystemTime>> = OnceLock::new();
+            static LAST_LOG_CLOCK_TIME: OnceLock<Mutex<$crate::Time>> = OnceLock::new();
+
+            // Exit before checking the severity if we are still inside of the
+            // throttle interval. This only reads the time of the last log. The
+            // interval restarts further down, once the severity is known to be
+            // enabled, so that a disabled log does not use it up.
+            let throttle = params.get_throttle();
+            if throttle > std::time::Duration::ZERO {
+                let is_throttled = match params.get_throttle_clock() {
+                    $crate::ThrottleClock::SteadyTime => $crate::impl_log_throttled(
+                        &LAST_LOG_STEADY_TIME,
+                        Instant::now,
+                        |now, previous| *now < *previous + throttle,
+                    ),
+                    $crate::ThrottleClock::SystemTime => $crate::impl_log_throttled(
+                        &LAST_LOG_SYSTEM_TIME,
+                        SystemTime::now,
+                        |now, previous| *now < *previous + throttle,
+                    ),
+                    $crate::ThrottleClock::Clock(clock) => $crate::impl_log_throttled(
+                        &LAST_LOG_CLOCK_TIME,
+                        || clock.now(),
+                        |now, previous| {
+                            now.compare_with(
+                                &(previous.clone() + throttle),
+                                |now, interval| now < interval,
+                            )
+                            .is_some_and(|eval| eval)
+                        },
+                    ),
+                };
+
+                if is_throttled {
+                    return;
+                }
+            }
+
+            if !$crate::impl_log_enabled(severity, logger_name) {
+                return;
+            }
+
+            // Mark the first occurrence only once the severity is enabled, so
+            // that a disabled log does not use up `.once()` or `.skip_first()`.
+            let mut first_time = false;
+            REMEMBER_FIRST_TIME.call_once(|| first_time = true);
+
             match params.get_occurence() {
-                // Create the static variables here so we get a per-instance static
                 $crate::LogOccurrence::Once => {
                     if first_time {
                         $crate::log_unconditional!(severity, logger_name, $($args)*);
@@ -129,13 +186,12 @@ macro_rules! log {
                 $crate::LogOccurrence::All => (),
             }
 
-            // If we have a throttle duration then check if we're inside or outside
-            // of that interval.
-            let throttle = params.get_throttle();
+            // If we have a throttle duration then restart the interval. Another
+            // thread may have restarted it since the check above, so check it
+            // again while holding the lock.
             if throttle > std::time::Duration::ZERO {
                 match params.get_throttle_clock() {
                     $crate::ThrottleClock::SteadyTime => {
-                        static LAST_LOG_STEADY_TIME: OnceLock<Mutex<Instant>> = OnceLock::new();
                         let last_log_time = LAST_LOG_STEADY_TIME.get_or_init(|| {
                             Mutex::new(Instant::now())
                         });
@@ -152,7 +208,6 @@ macro_rules! log {
                         }
                     }
                     $crate::ThrottleClock::SystemTime => {
-                        static LAST_LOG_SYSTEM_TIME: OnceLock<Mutex<SystemTime>> = OnceLock::new();
                         let last_log_time = LAST_LOG_SYSTEM_TIME.get_or_init(|| {
                             Mutex::new(SystemTime::now())
                         });
@@ -169,7 +224,6 @@ macro_rules! log {
                         }
                     }
                     $crate::ThrottleClock::Clock(clock) => {
-                        static LAST_LOG_CLOCK_TIME: OnceLock<Mutex<$crate::Time>> = OnceLock::new();
                         let last_log_time = LAST_LOG_CLOCK_TIME.get_or_init(|| {
                             Mutex::new(clock.now())
                         });
@@ -310,6 +364,100 @@ macro_rules! log_unconditional {
             }
         }
     }}
+}
+
+/// Synchronizes reads of the rcutils logger severity levels ([`impl_log_enabled`])
+/// against changes to them ([`set_logger_level`], [`Logger::set_default_level`],
+/// `LoggingLifecycle::new` and `LoggingLifecycle::drop`).
+///
+/// Any new code that changes a severity level must take the write lock too,
+/// otherwise a log on another thread can read the severity map while it is
+/// being reallocated.
+///
+/// Once rcutils logging is initialized, checking a severity only reads rcutils
+/// state, so concurrent checks share the read lock. This holds for every
+/// supported distro because rcutils stopped caching effective levels in its
+/// severity map during lookups, see <https://github.com/ros2/rcutils/pull/393>.
+/// If rcutils restores that cache, checks write and need the write lock.
+///
+/// The inner `bool` is true when `rcutils_logging_initialize()` is known to
+/// have succeeded since the last `LoggingLifecycle::drop`.
+///
+/// Lock ordering: always lock [`ENTITY_LIFECYCLE_MUTEX`] before this lock when
+/// taking both.
+pub(crate) static LOGGING_SEVERITY_LOCK: RwLock<bool> = RwLock::new(false);
+
+/// Checks whether a log is still inside of its throttle interval, without
+/// restarting that interval. A log that was never published is not throttled.
+///
+/// Don't call this directly, use the logging macros instead, i.e. [`log`].
+#[doc(hidden)]
+pub fn impl_log_throttled<T>(
+    last_log_time: &OnceLock<Mutex<T>>,
+    now: impl FnOnce() -> T,
+    is_inside_interval: impl FnOnce(&T, &T) -> bool,
+) -> bool {
+    let Some(last_log_time) = last_log_time.get() else {
+        return false;
+    };
+
+    let now = now();
+    let previous = last_log_time.lock().unwrap();
+    is_inside_interval(&now, &previous)
+}
+
+/// Checks whether the logger publishes messages of this severity.
+///
+/// rcutils looks for a level set on the logger itself, then on its ancestors
+/// (`a.b` is the parent of `a.b.c`), and then uses the default level.
+///
+/// Don't call this directly, use the logging macros instead, i.e. [`log`].
+#[doc(hidden)]
+pub fn impl_log_enabled(severity: LogSeverity, logger_name: &LoggerName) -> bool {
+    let severity = severity.as_native() as i32;
+    // Called once the name is converted, so no lock is held while converting.
+    let is_enabled = |c_name: &CStr| {
+        {
+            let initialized = LOGGING_SEVERITY_LOCK.read().unwrap();
+            if *initialized {
+                // SAFETY: rcutils logging is initialized, so this only reads
+                // rcutils state, and the read lock keeps every change out.
+                return unsafe { rcutils_logging_logger_is_enabled_for(c_name.as_ptr(), severity) };
+            }
+        }
+
+        // rcutils logging may not be initialized yet, e.g. for a log before any
+        // Context exists, and checking would initialize it. Initializing writes,
+        // so take both locks, in the documented order.
+        let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
+        // SAFETY: Both locks are held, so nothing else reads or changes the
+        // rcutils logging state.
+        unsafe {
+            if !*initialized {
+                *initialized = rcutils_logging_initialize().ok().is_ok();
+            }
+            rcutils_logging_logger_is_enabled_for(c_name.as_ptr(), severity)
+        }
+    };
+
+    match logger_name {
+        LoggerName::Validated(c_name) => is_enabled(c_name),
+        LoggerName::Unvalidated(name) => {
+            const STACK_LEN: usize = 128;
+            let bytes = name.as_bytes();
+            if bytes.len() < STACK_LEN {
+                let mut buf = [0u8; STACK_LEN];
+                buf[..bytes.len()].copy_from_slice(bytes);
+                match CStr::from_bytes_with_nul(&buf[..=bytes.len()]) {
+                    Ok(c_name) => is_enabled(c_name),
+                    Err(_) => true,
+                }
+            } else {
+                CString::new(*name).map_or(true, |c_name| is_enabled(&c_name))
+            }
+        }
+    }
 }
 
 /// Calls the underlying rclutils logging function
@@ -614,6 +762,36 @@ mod tests {
         log_debug!(node.logger(), "This debug message does not appear");
         assert_ne!(last_message(), "This debug message does not appear");
 
+        // A disabled log must not use up `.once()`: the same call logs once
+        // its severity is enabled.
+        let debug_once = || log!(node.debug().once(), "Debug once");
+        debug_once();
+        node.logger().set_level(LogSeverity::Debug).unwrap();
+        debug_once();
+        debug_once();
+        node.logger().set_level(LogSeverity::Info).unwrap();
+        assert_eq!(count_message("Debug once"), 1);
+
+        // A disabled log must not use up `.skip_first()`: the first enabled
+        // call is the one that gets skipped.
+        let debug_skip_first = |i: usize| log!(node.debug().skip_first(), "Debug skip first #{i}");
+        debug_skip_first(0);
+        node.logger().set_level(LogSeverity::Debug).unwrap();
+        debug_skip_first(1);
+        debug_skip_first(2);
+        node.logger().set_level(LogSeverity::Info).unwrap();
+        assert_eq!(count_message("Debug skip first #0"), 0);
+        assert_eq!(count_message("Debug skip first #1"), 0);
+        assert_eq!(count_message("Debug skip first #2"), 1);
+
+        // The format arguments of a disabled log are not evaluated.
+        let mut evaluated = false;
+        log!(node.debug(), "Debug argument {}", {
+            evaluated = true;
+            1
+        });
+        assert!(!evaluated);
+
         log!("custom logger name", "message for custom logger");
         assert_eq!(last_logger_name(), "custom logger name");
         assert_eq!(last_message(), "message for custom logger");
@@ -656,6 +834,33 @@ mod tests {
         // to 14ns, triggering the log macro once per nanosecond. That means we
         // should see two messages in the log.
         assert_eq!(count_message("custom clock throttled message"), 2);
+
+        // A disabled log must not restart the throttle interval. The interval
+        // is 10ns and starts at 0ns. If the disabled call at 10ns restarted it,
+        // then the call at 11ns would be throttled.
+        let debug_throttled = |time: i64| {
+            source.set_ros_time_override(time);
+            log!(
+                node.debug()
+                    .throttle(Duration::from_nanos(10))
+                    .throttle_clock(ThrottleClock::Clock(&clock)),
+                "Debug throttled at {time}",
+            );
+        };
+        node.logger().set_level(LogSeverity::Debug).unwrap();
+        debug_throttled(0);
+        debug_throttled(5);
+        node.logger().set_level(LogSeverity::Info).unwrap();
+        debug_throttled(10);
+        node.logger().set_level(LogSeverity::Debug).unwrap();
+        debug_throttled(11);
+        debug_throttled(12);
+        node.logger().set_level(LogSeverity::Info).unwrap();
+        assert_eq!(count_message("Debug throttled at 0"), 1);
+        assert_eq!(count_message("Debug throttled at 5"), 0);
+        assert_eq!(count_message("Debug throttled at 10"), 0);
+        assert_eq!(count_message("Debug throttled at 11"), 1);
+        assert_eq!(count_message("Debug throttled at 12"), 0);
 
         reset_logging_output_handler();
         Ok(())

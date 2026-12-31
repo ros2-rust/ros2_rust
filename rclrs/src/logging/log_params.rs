@@ -79,11 +79,15 @@ pub trait ToLogParams<'a>: Sized {
     fn to_log_params(self) -> LogParams<'a>;
 
     /// The logging should only happen once
+    ///
+    /// Calls made while the severity of the log is disabled do not count.
     fn once(self) -> LogParams<'a> {
         self.occurs(LogOccurrence::Once)
     }
 
     /// The first time the logging happens, we should skip it
+    ///
+    /// Calls made while the severity of the log is disabled do not count.
     fn skip_first(self) -> LogParams<'a> {
         self.occurs(LogOccurrence::SkipFirst)
     }
@@ -98,6 +102,9 @@ pub trait ToLogParams<'a>: Sized {
     /// Set a throttling interval during which this log will not publish. A value
     /// of zero will never block the message from being published, and this is the
     /// default behavior.
+    ///
+    /// Calls made while the severity of the log is disabled do not restart the
+    /// interval.
     ///
     /// A negative duration is not valid, but will be treated as a zero duration.
     fn throttle(self, throttle: Duration) -> LogParams<'a> {

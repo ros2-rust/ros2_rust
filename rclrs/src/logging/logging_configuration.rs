@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use crate::{rcl_bindings::*, RclrsError, ToResult, ENTITY_LIFECYCLE_MUTEX};
+use crate::{rcl_bindings::*, RclrsError, ToResult, ENTITY_LIFECYCLE_MUTEX, LOGGING_SEVERITY_LOCK};
 
 struct LoggingConfiguration {
     lifecycle: Mutex<Weak<LoggingLifecycle>>,
@@ -12,12 +12,17 @@ impl LoggingLifecycle {
     fn new(args: &rcl_arguments_t) -> Result<Self, RclrsError> {
         // SAFETY:
         // * Lock the mutex as we cannot guarantee that rcl_* functions are protecting their global variables
+        // * Lock the severity lock as this sets logger levels and initializes rcutils logging
         // * This is only called by Self::configure, which requires that a valid context was passed to it
         // * No other preconditions for calling this function
         unsafe {
             let allocator = rcutils_get_default_allocator();
             let _lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+            let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
             rcl_logging_configure(args, &allocator).ok()?;
+            // rcl_logging_configure initializes rcutils logging without reporting
+            // whether that worked. Initializing again returns right away if it did.
+            *initialized = rcutils_logging_initialize().ok().is_ok();
         }
         Ok(Self)
     }
@@ -44,9 +49,13 @@ impl LoggingLifecycle {
 impl Drop for LoggingLifecycle {
     fn drop(&mut self) {
         let _lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
         unsafe {
             rcl_logging_fini();
         }
+        // Make the next severity check confirm that rcutils logging is
+        // initialized instead of assuming it.
+        *initialized = false;
     }
 }
 
