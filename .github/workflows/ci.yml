@@ -150,42 +150,33 @@ jobs:
         vcs-repo-file-url: ros2_rust_${{ matrix.ros_distribution }}.repos
         skip-tests: true
 
-    - name: Run clippy on Rust packages
-      if: matrix.rust_toolchain == 'stable'
+    # Run the checks from inside the colcon workspace. Its .cargo/config.toml, written by
+    # colcon-ros-cargo, makes cargo use the rosidl_runtime_rs built from git instead of the
+    # version published on crates.io.
+    - name: Find the rclrs package in the colcon workspace
       run: |
         cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
-        for path in $(colcon list | awk '$3 == "(ament_cargo)" { print $2 }'); do
-        cd $path
-        echo "Running clippy in $path"
-        # Run clippy for all features except use_ros_shim (needed for docs.rs)
-        if [ "$(basename $path)" = "rclrs" ]; then
-          cargo clippy --no-deps --all-targets -F default -- -D warnings
-        else
-          cargo clippy --no-deps --all-targets --all-features -- -D warnings
-        fi
-        cd -
-        done
+        rclrs_path=$(colcon list --packages-select rclrs --paths-only)
+        echo "RCLRS_PATH=$PWD/${rclrs_path:?rclrs not found in the colcon workspace}" >> "$GITHUB_ENV"
+
+    # Never use --all-features in the steps below, it would turn on use_ros_shim.
+    - name: Run clippy
+      if: matrix.rust_toolchain == 'stable'
+      run: |
+        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
+        cd "$RCLRS_PATH"
+        cargo clippy --workspace --no-deps --all-targets --features rclrs/serde -- -D warnings
 
     - name: Run cargo test
       run: |
-        cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        . install/setup.sh
-        # Run from inside the colcon workspace. Its .cargo/config.toml, written by
-        # colcon-ros-cargo, makes cargo use the rosidl_runtime_rs built from git
-        # instead of the version published on crates.io.
-        rclrs_path=$(colcon list --packages-select rclrs --paths-only)
-        cd "${rclrs_path:?rclrs not found in the colcon workspace}"
-        # Never use --all-features, it would turn on use_ros_shim.
+        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
+        cd "$RCLRS_PATH"
         cargo test --workspace --features rclrs/serde
 
     - name: Rustdoc check
+      env:
+        RUSTDOCFLAGS: -D warnings
       run: |
-        cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
-        for path in $(colcon list | awk '$3 == "(ament_cargo)" && $1 != "examples_rclrs_minimal_pub_sub" && $1 != "examples_rclrs_minimal_client_service" && $1 != "rust_pubsub" { print $2 }'); do
-        cd $path
-        echo "Running rustdoc check in $path"
-        cargo rustdoc -- -D warnings
-        cd -
-        done
+        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
+        cd "$RCLRS_PATH"
+        cargo doc --workspace --no-deps --features rclrs/serde
