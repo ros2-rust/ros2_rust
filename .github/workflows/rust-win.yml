@@ -49,20 +49,31 @@ jobs:
           7z x ros2.zip -oC:\pixi_ws -bso0 -bsp0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Use the dependencies shipped with this SDK, including its Python ABI.
-          Copy-Item C:\pixi_ws\ros2-windows\pixi.toml C:\pixi_ws\pixi.toml
           Copy-Item C:\pixi_ws\ros2-windows\pixi.lock C:\pixi_ws\pixi.lock
+          # Leave out what rclrs does not use, that is more than 80% of the download. Rust and git
+          # come from the runner. Pixi keeps the locked versions of all the other packages.
+          $unused = 'assimp', 'bullet', 'clang-tools', 'cppcheck', 'freetype', 'git', 'graphviz', 'mypy',
+            'opencv', 'orocos-kdl', 'pydot', 'pygraphviz', 'pyqt-builder', 'pyqt6', 'pyqt6-sip',
+            'python-orocos-kdl', 'qt6-main', 'rust'
+          Get-Content C:\pixi_ws\ros2-windows\pixi.toml |
+            Where-Object { ($_ -split '=')[0].Trim() -notin $unused } |
+            Set-Content C:\pixi_ws\pixi.toml
 
       - name: Setup Pixi environment with ROS 2 toml file
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
           manifest-path: C:/pixi_ws/pixi.toml
           activate-environment: true
+          # The lock file still contains the packages that were left out.
+          locked: false
+          # Installing the packages is about as fast as restoring a cache of the environment.
+          cache: false
 
       - name: Install Rust and the colcon plugins
         run: |
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # The Pixi environment ships its own Rust. Paths added later take precedence.
+          # Paths added later take precedence, so this wins if the Pixi environment contains Rust.
           "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
           # `pixi add` would solve and install the whole environment again.
           python -m pip install "git+https://github.com/colcon/colcon-cargo.git" "git+https://github.com/colcon/colcon-ros-cargo.git"
