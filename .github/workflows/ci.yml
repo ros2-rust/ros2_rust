@@ -104,6 +104,7 @@ jobs:
       options: --ulimit core=-1
     env:
       DEBIAN_FRONTEND: noninteractive
+      ROS_DISTRO: ${{ matrix.ros_distribution }}
     defaults:
       run:
         shell: bash
@@ -115,13 +116,6 @@ jobs:
     - uses: actions/checkout@v7
       with:
         path: ros_ws/src/ros2_rust
-
-    # The image contains ROS and the colcon tools, but it can be weeks old.
-    # Test against the latest released packages.
-    - name: Upgrade the ROS packages
-      run: |
-        apt-get update
-        apt-get dist-upgrade -y
 
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@master
@@ -146,14 +140,32 @@ jobs:
           git+https://github.com/colcon/colcon-cargo.git \
           git+https://github.com/colcon/colcon-ros-cargo.git
 
-    - name: Get the message packages and their dependencies
+    - name: Get the message packages
+      run: vcs import --shallow src < "src/ros2_rust/ros2_rust_$ROS_DISTRO.repos"
+
+    # The image already contains ROS, but it can be weeks old and we want to test against the
+    # latest released packages. Upgrading everything takes much longer than upgrading what
+    # rclrs uses, and fails when a package that rclrs does not use is broken on Rolling.
+    - name: Install and upgrade the dependencies of rclrs
       run: |
-        . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
-        vcs import --shallow src < src/ros2_rust/ros2_rust_${{ matrix.ros_distribution }}.repos
-        rosdep update
-        # The bindings are checked in, so nothing here needs libclang.
-        colcon list --packages-up-to rclrs --paths-only | xargs rosdep install --ignore-src -y \
-          --rosdistro ${{ matrix.ros_distribution }} --skip-keys libclang-dev --from-paths
+        apt-get update
+        rosdep update --rosdistro "$ROS_DISTRO"
+
+        # Do not source ROS before this, rosdep ignores the packages it finds in the environment.
+        # The bindings are checked in, so nothing needs libclang.
+        dependencies=$(colcon list --packages-up-to rclrs --paths-only \
+          | xargs rosdep keys --rosdistro "$ROS_DISTRO" --ignore-src --from-paths \
+          | grep -vx libclang-dev \
+          | xargs rosdep resolve --rosdistro "$ROS_DISTRO" \
+          | grep -v '^#')
+        # Those only pull in packages that are missing, so list the installed ones as well.
+        # shellcheck disable=SC2086
+        installed=$(apt-cache depends --recurse --installed --no-recommends --no-suggests \
+          --no-enhances --no-conflicts --no-breaks --no-replaces $dependencies | grep '^ros-')
+        # The core dump report needs the debug symbols of libc, and the package archive does not
+        # keep those of outdated versions.
+        # shellcheck disable=SC2086
+        apt-get install -y libc6-dev $dependencies $installed
 
     # There is no colcon test: colcon-cargo unconditionally invokes `cargo fmt --check`
     # with the job's toolchain, which would conflict across 1.85, stable, and
