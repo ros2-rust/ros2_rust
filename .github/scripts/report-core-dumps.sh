@@ -21,6 +21,9 @@ for _ in $(seq 30); do
   sleep 1
   compgen -G "$core_dir/.#*" > /dev/null || break
 done
+if compgen -G "$core_dir/.#*" > /dev/null; then
+  echo "::warning::systemd-coredump is still writing a core dump, it is missing from this report"
+fi
 
 shopt -s nullglob
 cores=("$core_dir"/core.*.zst)
