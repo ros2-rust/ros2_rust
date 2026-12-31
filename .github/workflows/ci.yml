@@ -8,6 +8,9 @@ on:
     # We pick an arbitrary time outside of most of the world's work hours
     # to minimize the likelihood of running alongside a heavy workload.
     - cron: '22 2 * * 2'
+    # Refresh the caches of main every day. New ROS packages, the nightly ROS build for Windows
+    # (uploaded around noon UTC) and commits in the message repositories make them outdated.
+    - cron: '37 13 * * *'
   workflow_dispatch:
 
 env:
@@ -105,6 +108,12 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
       ROS_DISTRO: ${{ matrix.ros_distribution }}
+      # The weekly run builds everything from scratch.
+      USE_CACHE: ${{ github.event.schedule != '22 2 * * 2' }}
+      # Pull requests can read the caches of main, but not those of each other. Only main saves
+      # the large cache of the Rust dependencies, to stay below the 10 GB that GitHub gives a
+      # repository. Forks save their own.
+      SAVE_CACHE: ${{ github.event.schedule == '37 13 * * *' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust')) }}
     defaults:
       run:
         shell: bash
@@ -141,7 +150,9 @@ jobs:
           git+https://github.com/colcon/colcon-ros-cargo.git
 
     - name: Get the message packages
-      run: vcs import --shallow src < "src/ros2_rust/ros2_rust_$ROS_DISTRO.repos"
+      run: |
+        python3 src/ros2_rust/.github/scripts/pin_repos.py "src/ros2_rust/ros2_rust_$ROS_DISTRO.repos" > pinned.repos
+        vcs import --shallow src < pinned.repos
 
     # The image already contains ROS, but it can be weeks old and we want to test against the
     # latest released packages. Upgrading everything takes much longer than upgrading what
@@ -164,16 +175,71 @@ jobs:
           --no-enhances --no-conflicts --no-breaks --no-replaces $dependencies | grep '^ros-')
         # The core dump report needs the debug symbols of libc, and the package archive does not
         # keep those of outdated versions.
+        # The cache actions are much faster with zstd.
         # shellcheck disable=SC2086
-        apt-get install -y libc6-dev $dependencies $installed
+        apt-get install -y zstd libc6-dev $dependencies $installed
+
+    # The messages have to be built again when a repository gets a new commit, when a ROS package
+    # or a colcon plugin gets a new version, or when rclrs depends on other messages. Increase the
+    # number after `messages` or `cargo` when a change to this workflow makes the old caches
+    # unusable.
+    #
+    # Without a Cargo.lock, cargo uses the latest version of every dependency. The week in the
+    # key makes sure that the cache does not get too far behind.
+    - name: Compute the cache keys
+      id: keys
+      run: |
+        inputs=$(cat pinned.repos src/ros2_rust/rclrs/package.xml; dpkg-query -W 'ros-*'; pip3 freeze | grep colcon)
+        rust=$(rustc --version | cut -d ' ' -f 2)
+        {
+          echo "messages=messages-1-$ROS_DISTRO-$(sha256sum <<< "$inputs" | cut -c 1-16)"
+          echo "cargo=cargo-1-$ROS_DISTRO-$rust-"
+          echo "week=$(date +%G-%V)"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore the message packages
+      id: messages
+      if: env.USE_CACHE == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: ros_ws/install
+        key: ${{ steps.keys.outputs.messages }}
+
+    # Runs that save the cache start from scratch when there is no exact match. Otherwise the
+    # dependencies that are no longer used would stay in the cache forever.
+    - name: Restore the Rust dependencies
+      id: cargo
+      if: env.USE_CACHE == 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ros_ws/build/rclrs
+        key: ${{ steps.keys.outputs.cargo }}${{ hashFiles('ros_ws/src/ros2_rust/**/Cargo.toml') }}-${{ steps.keys.outputs.week }}
+        restore-keys: ${{ env.SAVE_CACHE != 'true' && steps.keys.outputs.cargo || '' }}
 
     # There is no colcon test: colcon-cargo unconditionally invokes `cargo fmt --check`
     # with the job's toolchain, which would conflict across 1.85, stable, and
     # the nightly fmt job. Run cargo test directly below instead.
-    - name: Build
+    - name: Build the message packages
+      if: steps.messages.outputs.cache-hit != 'true'
       run: |
         . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
-        colcon build --packages-up-to rclrs --cmake-args -DBUILD_TESTING=OFF
+        colcon build --packages-up-to rclrs --packages-skip rclrs --cmake-args -DBUILD_TESTING=OFF
+
+    # Save this before rclrs is built, so that the cache only contains the messages.
+    - name: Save the message packages
+      if: env.USE_CACHE == 'true' && steps.messages.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ros_ws/install
+        key: ${{ steps.keys.outputs.messages }}
+
+    - name: Build rclrs
+      run: |
+        . install/setup.sh
+        colcon build --packages-select rclrs
         # The steps below reuse what colcon compiled for rclrs.
         echo "CARGO_TARGET_DIR=$PWD/build/rclrs" >> "$GITHUB_ENV"
 
@@ -231,3 +297,22 @@ jobs:
         . install/setup.sh
         cd src/ros2_rust
         cargo doc --workspace --no-deps --features rclrs/serde
+
+    # Remove everything that depends on this repository or on the message packages.
+    - name: Clean the Rust dependencies before saving them
+      if: env.SAVE_CACHE == 'true' && steps.cargo.outputs.cache-hit != 'true'
+      run: |
+        cd src/ros2_rust
+        cargo clean -p rclrs -p ros-env -p rosidl_runtime_rs
+        rm -rf "$CARGO_TARGET_DIR/doc"
+        du -sh "$CARGO_TARGET_DIR"
+
+    - name: Save the Rust dependencies
+      if: env.SAVE_CACHE == 'true' && steps.cargo.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ros_ws/build/rclrs
+        key: ${{ steps.cargo.outputs.cache-primary-key }}
