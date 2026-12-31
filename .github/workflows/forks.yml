@@ -1,0 +1,19 @@
+name: Forks
+
+# Forks test every push. In ros2-rust/ros2_rust the pull requests are tested instead, so there these
+# jobs are skipped. They are separate jobs with a fixed name, because GitHub shows the name of a
+# skipped job without filling in its expressions.
+on:
+  push:
+    branches-ignore: [main]
+
+jobs:
+  ci:
+    name: CI (only runs in forks)
+    if: github.repository_owner != 'ros2-rust'
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    name: Windows (only runs in forks)
+    if: github.repository_owner != 'ros2-rust'
+    uses: ./.github/workflows/rust-win.yml

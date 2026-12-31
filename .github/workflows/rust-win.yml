@@ -2,7 +2,10 @@ name: Rust Windows
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # forks.yml calls this for every push to a fork.
+  workflow_call:
   schedule:
     # Run the CI at 02:22 UTC every Tuesday
     # We pick an arbitrary time outside of most of the world's work hours
@@ -20,15 +23,14 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_INCREMENTAL: "0"
 
-# Cancel superseded runs, except on main.
+# Cancel superseded runs, except on main. The name is fixed, because github.workflow is the name of
+# the calling workflow in a fork, and the two workflows it calls would cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: windows-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
-    # ros2-rust/ros2_rust tests pull requests and main, forks test every push.
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     # NOTE(esteve): Pin to the VS 2022 image until the Windows ROS build tooling supports VS 18.
     runs-on: windows-2022
     timeout-minutes: 120

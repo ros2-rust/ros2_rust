@@ -2,7 +2,10 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # forks.yml calls this for every push to a fork.
+  workflow_call:
   schedule:
     # Run the CI at 02:22 UTC every Tuesday
     # We pick an arbitrary time outside of most of the world's work hours
@@ -24,15 +27,14 @@ env:
   # Incremental compilation only helps when the same checkout is built again.
   CARGO_INCREMENTAL: "0"
 
-# Cancel superseded runs, except on main.
+# Cancel superseded runs, except on main. The name is fixed, because github.workflow is the name of
+# the calling workflow in a fork, and the two workflows it calls would cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# ros2-rust/ros2_rust tests pull requests and main, forks test every push.
 jobs:
   fmt:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
@@ -44,7 +46,6 @@ jobs:
 
   # Without ROS, the way docs.rs and release-plz build the crate.
   shim:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: --cfg ros_distro="humble"
@@ -63,7 +64,6 @@ jobs:
         cargo tree --workspace -i rosidl_runtime_rs -e normal,build --depth 0
 
   build:
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     strategy:
       fail-fast: false
       matrix:
