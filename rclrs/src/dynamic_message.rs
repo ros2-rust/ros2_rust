@@ -10,6 +10,7 @@ use std::{
     fmt::{self, Display},
     ops::Deref,
     path::PathBuf,
+    str::FromStr,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -189,9 +190,10 @@ const INTROSPECTION_TYPE_SUPPORT_IDENTIFIER: &str = "rosidl_typesupport_introspe
 
 // ========================= impl for MessageTypeName =========================
 
-impl TryFrom<&str> for MessageTypeName {
-    type Error = DynamicMessageError;
-    fn try_from(full_message_type: &str) -> Result<Self, Self::Error> {
+impl FromStr for MessageTypeName {
+    type Err = DynamicMessageError;
+
+    fn from_str(full_message_type: &str) -> Result<Self, Self::Err> {
         let mut parts = full_message_type.split('/');
         use DynamicMessageError::InvalidMessageTypeSyntax;
         let package_name = parts
@@ -220,6 +222,14 @@ impl TryFrom<&str> for MessageTypeName {
             package_name,
             type_name,
         })
+    }
+}
+
+impl TryFrom<&str> for MessageTypeName {
+    type Error = DynamicMessageError;
+
+    fn try_from(full_message_type: &str) -> Result<Self, Self::Error> {
+        full_message_type.parse()
     }
 }
 
