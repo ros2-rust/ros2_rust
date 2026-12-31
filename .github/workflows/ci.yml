@@ -14,6 +14,10 @@ env:
   CARGO_TERM_COLOR: always
   # New Rust releases add lints, which would fail every open PR. Update this deliberately.
   CLIPPY_TOOLCHAIN: "1.101.0"
+  # Backtraces only need line numbers. Full debug info makes the build slower and larger.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # Incremental compilation only helps when the same checkout is built again.
+  CARGO_INCREMENTAL: "0"
 
 # Cancel superseded runs, except on main.
 concurrency:
@@ -98,30 +102,26 @@ jobs:
         - /var/lib/systemd/coredump:/coredumps:ro
       # systemd-coredump saves nothing for a process with a core size limit of 0.
       options: --ulimit core=-1
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    defaults:
+      run:
+        shell: bash
+        # The colcon workspace. Cargo runs from inside of it, because its .cargo/config.toml,
+        # written by colcon-ros-cargo, makes cargo use the rosidl_runtime_rs built from git
+        # instead of the version published on crates.io.
+        working-directory: ros_ws
     steps:
     - uses: actions/checkout@v7
-
-    - name: Search packages in this repository
-      id: list_packages
-      run: |
-        {
-          echo 'package_list<<EOF'
-          colcon list --names-only
-          echo EOF
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Setup ROS environment
-      uses: ros-tooling/setup-ros@v0.7
       with:
-        required-ros-distributions: ${{ matrix.ros_distribution }}
-        use-ros2-testing: ${{ matrix.ros_distribution == 'rolling' }}
+        path: ros_ws/src/ros2_rust
 
-    # Installing the ros metapackage (in setup-ros) leaves the packages already baked into the image
-    # untouched. This forces an upgrade of all packages to test against the latest available versions.
-    - name: Update environment and force upgrade new packages
+    # The image contains ROS and the colcon tools, but it can be weeks old.
+    # Test against the latest released packages.
+    - name: Upgrade the ROS packages
       run: |
-        sudo apt-get update
-        sudo apt-get dist-upgrade -y
+        apt-get update
+        apt-get dist-upgrade -y
 
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@master
@@ -141,38 +141,36 @@ jobs:
     # Removing the externally managed file
     - name: Install colcon-cargo and colcon-ros-cargo
       run: |
-        sudo rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
-        sudo pip3 install git+https://github.com/colcon/colcon-cargo.git
-        sudo pip3 install git+https://github.com/colcon/colcon-ros-cargo.git
+        rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED
+        pip3 install \
+          git+https://github.com/colcon/colcon-cargo.git \
+          git+https://github.com/colcon/colcon-ros-cargo.git
 
-    # test_msgs recently added ament_mypy as a test dependency, but rosdep
-    # may fail to install it when building from source on rolling
-    - name: Install ament_cmake_mypy for rolling
-      if: matrix.ros_distribution == 'rolling'
+    - name: Get the message packages and their dependencies
       run: |
-        sudo apt-get update
-        sudo apt-get install -y ros-rolling-ament-cmake-mypy
+        . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
+        vcs import --shallow src < src/ros2_rust/ros2_rust_${{ matrix.ros_distribution }}.repos
+        rosdep update
+        # The bindings are checked in, so nothing here needs libclang.
+        colcon list --packages-up-to rclrs --paths-only | xargs rosdep install --ignore-src -y \
+          --rosdistro ${{ matrix.ros_distribution }} --skip-keys libclang-dev --from-paths
 
-    # Skip colcon test: colcon-cargo unconditionally invokes `cargo fmt --check`
+    # There is no colcon test: colcon-cargo unconditionally invokes `cargo fmt --check`
     # with the job's toolchain, which would conflict across 1.85, stable, and
     # the nightly fmt job. Run cargo test directly below instead.
     - name: Build
-      id: build
-      uses: ros-tooling/action-ros-ci@v0.4
-      with:
-        package-name: ${{ steps.list_packages.outputs.package_list }}
-        target-ros2-distro: ${{ matrix.ros_distribution }}
-        vcs-repo-file-url: ros2_rust_${{ matrix.ros_distribution }}.repos
-        skip-tests: true
-
-    # Run the checks from inside the colcon workspace. Its .cargo/config.toml, written by
-    # colcon-ros-cargo, makes cargo use the rosidl_runtime_rs built from git instead of the
-    # version published on crates.io.
-    - name: Find the rclrs package in the colcon workspace
       run: |
-        cd ${{ steps.build.outputs.ros-workspace-directory-name }}
-        rclrs_path=$(colcon list --packages-select rclrs --paths-only)
-        echo "RCLRS_PATH=$PWD/${rclrs_path:?rclrs not found in the colcon workspace}" >> "$GITHUB_ENV"
+        . /opt/ros/${{ matrix.ros_distribution }}/setup.sh
+        colcon build --packages-up-to rclrs --cmake-args -DBUILD_TESTING=OFF
+        # The steps below reuse what colcon compiled for rclrs.
+        echo "CARGO_TARGET_DIR=$PWD/build/rclrs" >> "$GITHUB_ENV"
+
+    # If the patch does not apply, cargo silently falls back to crates.io.
+    - name: Check that rosidl_runtime_rs comes from the colcon workspace
+      run: |
+        . install/setup.sh
+        cd src/ros2_rust
+        cargo tree --workspace -i rosidl_runtime_rs --depth 0 | grep -F "(${GITHUB_WORKSPACE}/ros_ws/install/"
 
     # Never use --all-features in the steps below, it would turn on use_ros_shim.
     # Clippy uses its own pinned toolchain, so one run per ROS distribution is enough.
@@ -180,25 +178,27 @@ jobs:
       if: matrix.rust_toolchain == 'stable'
       run: |
         rustup toolchain install "$CLIPPY_TOOLCHAIN" --profile minimal --component clippy
-        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
-        cd "$RCLRS_PATH"
+        . install/setup.sh
+        cd src/ros2_rust
         cargo +"$CLIPPY_TOOLCHAIN" clippy --workspace --no-deps --all-targets --features rclrs/serde -- -D warnings
+
+    # rustdoc deletes the doctest executables, but a core dump can not be read without them.
+    - name: Keep the doctest executables
+      run: |
+        echo "RUSTDOC=$PWD/src/ros2_rust/.github/scripts/rustdoc-keep-doctests.sh" >> "$GITHUB_ENV"
+        echo "DOCTEST_DIR=/tmp/doctests" >> "$GITHUB_ENV"
 
     - name: Run cargo test
       id: test
       run: |
-        # Keep the doctest executables, a core dump can not be read without them. This can not be
-        # in `env`, because github.workspace is a path on the host and not in the container.
-        export RUSTDOC="$GITHUB_WORKSPACE/.github/scripts/rustdoc-keep-doctests.sh"
-        export DOCTEST_DIR=/tmp/doctests
-        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
-        cd "$RCLRS_PATH"
+        . install/setup.sh
+        cd src/ros2_rust
         cargo test --workspace --features rclrs/serde
 
     - name: Report core dumps
       id: core_dumps
       if: failure() && steps.test.outcome == 'failure'
-      run: .github/scripts/report-core-dumps.sh /coredumps /tmp/core-dumps
+      run: src/ros2_rust/.github/scripts/report-core-dumps.sh /coredumps /tmp/core-dumps
 
     # Open a core dump from the artifact with: bash open.sh <directory of the core dump>
     - name: Upload core dumps
@@ -216,6 +216,6 @@ jobs:
       env:
         RUSTDOCFLAGS: -D warnings
       run: |
-        . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
-        cd "$RCLRS_PATH"
+        . install/setup.sh
+        cd src/ros2_rust
         cargo doc --workspace --no-deps --features rclrs/serde
