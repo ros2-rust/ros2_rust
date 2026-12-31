@@ -327,8 +327,12 @@ macro_rules! log_unconditional {
 }
 
 /// Synchronizes reads of the rcutils logger severity levels ([`impl_log_enabled`])
-/// against changes to them ([`Logger::set_level`], [`Logger::set_default_level`],
+/// against changes to them ([`set_logger_level`], [`Logger::set_default_level`],
 /// `LoggingLifecycle::new` and `LoggingLifecycle::drop`).
+///
+/// Any new code that changes a severity level must take the write lock too,
+/// otherwise a log on another thread can read the severity map while it is
+/// being reallocated.
 ///
 /// Once rcutils logging is initialized, checking a severity only reads rcutils
 /// state, so concurrent checks share the read lock. This holds for every
