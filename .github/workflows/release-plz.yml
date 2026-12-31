@@ -6,7 +6,8 @@ on:
       - main
 
 env:
-  RUSTFLAGS: "--cfg ros_distro=\"humble\""
+  # Same distribution as docs.rs, see rclrs/Cargo.toml.
+  RUSTFLAGS: "--cfg ros_distro=\"lyrical\""
 
 jobs:
   release-plz-release:
