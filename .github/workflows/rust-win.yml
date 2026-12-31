@@ -13,6 +13,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+  # Backtraces only need line numbers. Full debug info makes the build slower and larger.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
 
 # Cancel superseded runs, except on main.
 concurrency:
@@ -28,8 +31,7 @@ jobs:
     timeout-minutes: 120
     env:
       COLCON_PYTHON_EXECUTABLE: C:\pixi_ws\.pixi\envs\default\python.exe
-      LIBCLANG_PATH: C:\pixi_ws\.pixi\envs\default\Library\bin
-      BINDGEN_EXTRA_CLANG_ARGS: -D_Check_return_=
+      RUSTUP_TOOLCHAIN: 1.85.0
     steps:
       - uses: actions/checkout@v7
 
@@ -41,8 +43,11 @@ jobs:
 
       - name: Get prebuilt ROS files and matching Pixi environment
         run: |
-          irm https://github.com/ros2/ros2/releases/download/release-rolling-nightlies/ros2-rolling-nightly-windows-amd64.zip -Outfile ros2-package-windows-AMD64.zip
-          Expand-Archive -Path ros2-package-windows-AMD64.zip -DestinationPath C:/pixi_ws/
+          # Invoke-RestMethod and Expand-Archive are much slower than curl and 7-Zip.
+          curl.exe -sSfL --retry 3 -o ros2.zip https://github.com/ros2/ros2/releases/download/release-rolling-nightlies/ros2-rolling-nightly-windows-amd64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x ros2.zip -oC:\pixi_ws -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Use the dependencies shipped with this SDK, including its Python ABI.
           Copy-Item C:\pixi_ws\ros2-windows\pixi.toml C:\pixi_ws\pixi.toml
           Copy-Item C:\pixi_ws\ros2-windows\pixi.lock C:\pixi_ws\pixi.lock
@@ -53,26 +58,15 @@ jobs:
           manifest-path: C:/pixi_ws/pixi.toml
           activate-environment: true
 
-      - name: Install ros2_rust prerequisites 
-        # prerequisites and fixes for windows build ros2_rust:
-        #     * Libclang has to be added (from the ros2_rust instructions). Older builds of the
-        #       conda package only shipped a versioned libclang-13.dll, which bindgen does not
-        #       find, so it gets renamed. Newer builds ship libclang.dll themselves, in which
-        #       case there is nothing to rename.
-        #     * colcon-ros-cargo and colcon-cargo have to be added as PyPI packages
+      - name: Install Rust and the colcon plugins
         run: |
-          pixi add "rust==1.85.0" libclang --manifest-path C:\pixi_ws\pixi.toml
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pixi add --pypi "colcon-ros-cargo@git+https://github.com/colcon/colcon-ros-cargo.git" --manifest-path C:\pixi_ws\pixi.toml
+          # The Pixi environment ships its own Rust. Paths added later take precedence.
+          "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          # `pixi add` would solve and install the whole environment again.
+          python -m pip install "git+https://github.com/colcon/colcon-cargo.git" "git+https://github.com/colcon/colcon-ros-cargo.git"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pixi add --pypi "colcon-cargo@git+https://github.com/colcon/colcon-cargo.git" --manifest-path C:\pixi_ws\pixi.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # With multiple environments, pixi add updates the lock without installing the added packages.
-          pixi install --locked -e default --manifest-path C:\pixi_ws\pixi.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $src = "C:\pixi_ws\.pixi\envs\default\Library\bin\libclang-13.dll"
-          $dst = "C:\pixi_ws\.pixi\envs\default\Library\bin\libclang.dll"
-          if ((Test-Path $src) -and -not (Test-Path $dst)) { Rename-Item -Path $src -NewName "libclang.dll" }
 
       # Load MSVC variables after the dependency environment is installed.
       - uses: ilammy/msvc-dev-cmd@v1.4.1
@@ -85,8 +79,11 @@ jobs:
           set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
           if not exist "%CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER%" exit /b 1
           python -c "import rclpy" || exit /b 1
-          vcs import C:/workspace/src --input C:/workspace/src/ros2_rust/ros2_rust_rolling.repos || exit /b 1
-          colcon build || exit /b 1
+          rem Fail if the Rust of the Pixi environment is used instead.
+          cargo --version | findstr /C:"cargo 1.85." || exit /b 1
+          rustc --version | findstr /C:"rustc 1.85." || exit /b 1
+          vcs import --shallow C:/workspace/src --input C:/workspace/src/ros2_rust/ros2_rust_rolling.repos || exit /b 1
+          colcon build --packages-up-to rclrs --cmake-args -DBUILD_TESTING=OFF || exit /b 1
         working-directory: C:/workspace
         shell: cmd
 
@@ -99,6 +96,10 @@ jobs:
           if not exist "%CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER%" exit /b 1
           rem Run from inside the colcon workspace, so that cargo uses the patches in its .cargo/config.toml.
           cd /d C:\workspace\src\ros2_rust || exit /b 1
+          rem Reuse what colcon compiled for rclrs.
+          set "CARGO_TARGET_DIR=C:\workspace\build\rclrs"
+          rem If the patch does not apply, cargo silently falls back to crates.io.
+          cargo tree --workspace -i rosidl_runtime_rs --depth 0 | findstr /C:"C:\workspace\install" || exit /b 1
           rem Never use --all-features, it would turn on use_ros_shim.
           cargo test --workspace --features rclrs/serde || exit /b 1
         shell: cmd
