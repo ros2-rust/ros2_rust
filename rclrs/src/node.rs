@@ -30,6 +30,8 @@ use async_std::future::timeout;
 
 use rosidl_runtime_rs::{Action, Message};
 
+#[cfg(not(ros_distro = "humble"))]
+use crate::LoggingService;
 use crate::{
     dynamic_message::{
         DynamicMessage, DynamicPublisher, DynamicPublisherState, DynamicSubscription,
@@ -106,6 +108,8 @@ pub struct NodeState {
     time_source: TimeSource,
     parameter: ParameterInterface,
     logger: Logger,
+    #[cfg(not(ros_distro = "humble"))]
+    logger_service: Mutex<Option<LoggingService>>,
     commands: Arc<ExecutorCommands>,
     graph_change_action: UnboundedSender<NodeGraphAction>,
     handle: Arc<NodeHandle>,
@@ -1162,9 +1166,29 @@ impl NodeState {
     ///
     /// Both of these choices are expressed by [`TimerOptions`][1].
     ///
-    /// By default the steady clock time will be used, but you could choose
-    /// node time instead if you want the timer to automatically use simulated
-    /// time when running as part of a simulation:
+    /// By default the node clock will be used, matching `rclcpp` and
+    /// `rclpy`. This means the timer will automatically use simulated
+    /// time when the node is running as part of a simulation. If you are
+    /// okay with the default choice of clock (node clock) then you can
+    /// choose to simply pass a duration in as the options:
+    /// ```
+    /// # use rclrs::*;
+    /// # let executor = Context::default().create_basic_executor();
+    /// # let node = executor.create_node("my_node").unwrap();
+    /// use std::time::Duration;
+    ///
+    /// let timer = node.create_timer_repeating(
+    ///     Duration::from_secs(1),
+    ///     || {
+    ///         println!("Triggering once each node clock second");
+    ///     },
+    /// )?;
+    /// # Ok::<(), RclrsError>(())
+    /// ```
+    ///
+    /// If you want the timer to be driven by the steady clock instead,
+    /// unaffected by simulated time or system clock adjustments, select
+    /// it explicitly:
     /// ```
     /// # use rclrs::*;
     /// # let executor = Context::default().create_basic_executor();
@@ -1173,9 +1197,9 @@ impl NodeState {
     ///
     /// let timer = node.create_timer_repeating(
     ///     TimerOptions::new(Duration::from_secs(1))
-    ///     .node_time(),
+    ///     .steady_time(),
     ///     || {
-    ///         println!("Triggering once each simulated second");
+    ///         println!("Triggering per steady clock second");
     ///     },
     /// )?;
     /// # Ok::<(), RclrsError>(())
@@ -1200,23 +1224,6 @@ impl NodeState {
     /// )?;
     ///
     /// my_source.set_ros_time_override(1_500_000_000);
-    /// # Ok::<(), RclrsError>(())
-    /// ```
-    ///
-    /// If you are okay with the default choice of clock (steady clock) then you
-    /// can choose to simply pass a duration in as the options:
-    /// ```
-    /// # use rclrs::*;
-    /// # let executor = Context::default().create_basic_executor();
-    /// # let node = executor.create_node("my_node").unwrap();
-    /// use std::time::Duration;
-    ///
-    /// let timer = node.create_timer_repeating(
-    ///     Duration::from_secs(1),
-    ///     || {
-    ///         println!("Triggering per steady clock second");
-    ///     },
-    /// )?;
     /// # Ok::<(), RclrsError>(())
     /// ```
     ///
@@ -1510,6 +1517,16 @@ impl NodeState {
 
     pub(crate) fn handle(&self) -> &Arc<NodeHandle> {
         &self.handle
+    }
+
+    /// Creates the logger configuration services associated with this Node.
+    ///
+    /// Called at most once from [`NodeOptions::build`] when
+    /// [`IntoNodeOptions::enable_logger_service`] is set to `true`.
+    #[cfg(not(ros_distro = "humble"))]
+    pub(crate) fn create_logger_service(self: &Arc<Self>) -> Result<(), RclrsError> {
+        *self.logger_service.lock().unwrap() = Some(LoggingService::new(self)?);
+        Ok(())
     }
 }
 
