@@ -158,13 +158,9 @@ fn list_parameters(req: ListParameters_Request, map: &ParameterMap) -> ListParam
                     }
                     let mut prefix = prefix.clone();
                     prefix.extend(".".chars());
-                    if name.len() > prefix.len()
+                    name.len() > prefix.len()
                         && name.starts_with(&prefix)
                         && check_parameter_name_depth(&name[prefix.len()..])
-                    {
-                        return true;
-                    }
-                    false
                 })
                 .then_some(name)
         })
