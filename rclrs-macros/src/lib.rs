@@ -5,7 +5,10 @@
 
 use proc_macro::TokenStream;
 
+mod errors;
+mod options;
 mod parameter_set;
+mod parameter_variant;
 
 /// Declares the fields of a struct as a group of ROS 2 parameters.
 ///
@@ -69,6 +72,54 @@ pub fn derive_parameter_set(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
 
     match parameter_set::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(err) => err.to_compile_error().into(),
+    }
+}
+
+/// Stores a type of your own as the value of a single ROS 2 parameter.
+///
+/// ROS 2 has nine types for a parameter: a boolean, an integer, a double, a string, an array of
+/// each of those, and an array of bytes. This implements the trait `rclrs::ParameterVariant`, which
+/// says as which of them the type is stored, and converts in both directions. The type can then be
+/// declared on a node, and it can be a field of a `rclrs::ParameterSet`. It also has to implement
+/// [`Clone`].
+///
+/// A derive only works for a type of your own. For one from another crate, use a
+/// `rclrs::ParameterConversion`.
+///
+/// There are three ways to store a type.
+///
+/// # An enum without data
+///
+/// It is stored as a string, with the name of the variant. In a parameter file that looks like
+/// `mode: velocity`. ROS 2 refuses any other string, and `ros2 param describe` lists the names.
+///
+/// * `#[parameter(rename_all = "snake_case")]` on the enum: how to write the names. The choices are
+///   `snake_case`, `kebab-case`, `lowercase`, `UPPERCASE` and `SCREAMING_SNAKE_CASE`. Without it
+///   the names are the ones in Rust.
+/// * `#[parameter(rename = "name")]` on a variant: the exact name of that variant.
+///
+/// Names like `on`, `off`, `yes` and `no` need quotes in a parameter file, as in `mode: "off"`.
+/// Without them they are booleans in YAML.
+///
+/// # A struct around a single value
+///
+/// With `#[parameter(transparent)]` it is stored in the same way as the value inside. This is
+/// useful for units, such as `struct Meters(f64)`. A range is in the type of the value inside, so
+/// it is written as `0.0..=10.0` and not as `Meters(0.0)..=Meters(10.0)`.
+///
+/// # A type with a text form
+///
+/// With `#[parameter(from_str)]` it is stored as a string. The type has to implement
+/// [`Display`](std::fmt::Display) to write the string and [`FromStr`](std::str::FromStr) to read
+/// it. If `FromStr` fails, its error is what a user sees as the reason that their value was
+/// refused.
+#[proc_macro_derive(ParameterVariant, attributes(parameter))]
+pub fn derive_parameter_variant(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+
+    match parameter_variant::expand(&input) {
         Ok(tokens) => tokens.into(),
         Err(err) => err.to_compile_error().into(),
     }

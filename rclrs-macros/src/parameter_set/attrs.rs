@@ -4,12 +4,12 @@
 //! afterwards, in [`check_field`](super::check_field).
 
 use proc_macro2::Span;
-use syn::{
-    meta::ParseNestedMeta, parse::Parse, spanned::Spanned, Attribute, Expr, ExprRange, Ident,
-    LitStr,
-};
+use syn::{meta::ParseNestedMeta, spanned::Spanned, Attribute, Expr, ExprRange, Ident, LitStr};
 
-use super::errors::Errors;
+use crate::{
+    errors::Errors,
+    options::{flag, path_name, set, value},
+};
 
 /// The options of the whole struct, from `#[parameters(...)]`.
 #[derive(Default)]
@@ -228,28 +228,6 @@ impl FieldAttrs {
     }
 }
 
-/// Stores the value of an option, or fails if the option was given before.
-///
-/// Without this the last one would win, and the first would have no effect.
-fn set<T>(option: &mut Option<T>, meta: &ParseNestedMeta, value: T) -> syn::Result<()> {
-    if option.replace(value).is_some() {
-        let name = path_name(&meta.path);
-        return Err(meta.error(format!("`{name}` is given more than once")));
-    }
-
-    Ok(())
-}
-
-/// Reads the value after the `=` of an option.
-fn value<T: Parse>(meta: &ParseNestedMeta) -> syn::Result<T> {
-    meta.value()?.parse()
-}
-
-/// The name of an option that has no value.
-fn flag(meta: &ParseNestedMeta) -> syn::Result<Ident> {
-    meta.path.require_ident().cloned()
-}
-
 /// Checks that the value of `range` is written as a Rust range.
 fn range(value: Expr) -> syn::Result<ExprRange> {
     match value {
@@ -295,12 +273,4 @@ fn doc_comment(attrs: &[Attribute]) -> Option<String> {
     }
 
     Some(lines.join("\n"))
-}
-
-/// The name of an option as it was written, for looking it up and for error messages.
-fn path_name(path: &syn::Path) -> String {
-    match path.get_ident() {
-        Some(ident) => ident.to_string(),
-        None => quote::quote!(#path).to_string(),
-    }
 }

@@ -186,9 +186,8 @@ impl std::error::Error for ParameterSetError {
             `i64`, which cannot hold their largest values",
     note = "if `{Self}` is a group of parameters, add `#[derive(ParameterSet)]` to it. A group \
             cannot be `read_only`, but its fields can",
-    note = "if `{Self}` is a single value, give the field a `#[param(convert = ...)]`. If the type \
-            is your own, you can also implement `ParameterVariant` and call \
-            `declare_parameter_field!`"
+    note = "if `{Self}` is a single value, add `#[derive(ParameterVariant)]` to it. If the type is \
+            from another crate, give the field a `#[param(convert = ...)]`"
 )]
 pub trait DeclareField<M = Writable>: Sized {
     /// The type of the value of the parameter, which is `T` for both `T` and `Option<T>`.
@@ -451,8 +450,10 @@ impl<T: ParameterVariant> DeclareSingle<Writable> for Option<T> {}
 
 /// Allows a type that implements [`ParameterVariant`] to be a field of a [`ParameterSet`].
 ///
-/// The types that rclrs supports itself already have this. Call it for a type of your own. An
-/// `Option` of the type can then be a field too, and so can a field with `#[param(read_only)]`.
+/// The types that rclrs supports itself already have this, and so does a type with
+/// `#[derive(ParameterVariant)]`. Call it for a type of your own that implements
+/// [`ParameterVariant`] by hand. An `Option` of the type can then be a field too, and so can a
+/// field with `#[param(read_only)]`.
 ///
 /// ```
 /// use rclrs::*;

@@ -135,7 +135,54 @@ impl From<Arc<[Arc<str>]>> for ParameterValue {
     }
 }
 
-/// A trait that describes a value that can be converted into a parameter.
+/// A Rust type that can be the value of a ROS 2 parameter.
+///
+/// ROS 2 only has a few types for parameters, such as a double and a string. [`ParameterValue`]
+/// holds a value of one of those. A type with this trait says which one it is stored as, and
+/// converts to it and back. The conversion back can refuse a value. That is what stops another
+/// node, or somebody who uses `ros2 param set`, from giving the parameter a value that the Rust
+/// type cannot have.
+///
+/// For a type of your own there is a derive macro with the same name:
+///
+/// ```
+/// use rclrs::*;
+///
+/// // Stored as a string: `velocity`, `position` or `torque`
+/// #[derive(ParameterVariant, Clone, Copy, Debug, PartialEq)]
+/// #[parameter(rename_all = "snake_case")]
+/// enum ControlMode {
+///     Velocity,
+///     Position,
+///     #[parameter(rename = "torque")]
+///     Effort,
+/// }
+///
+/// // Stored as a double
+/// #[derive(ParameterVariant, Clone, Copy, Debug, PartialEq)]
+/// #[parameter(transparent)]
+/// struct Meters(f64);
+///
+/// let node = Context::default().create_basic_executor().create_node("controller")?;
+///
+/// let mode = node
+///     .declare_parameter("mode")
+///     .default(ControlMode::Velocity)
+///     .mandatory()?;
+/// assert_eq!(mode.get(), ControlMode::Velocity);
+///
+/// let distance = node
+///     .declare_parameter("stopping_distance")
+///     .default(Meters(1.5))
+///     .range(0.0..=10.0)
+///     .mandatory()?;
+/// assert_eq!(distance.get(), Meters(1.5));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// A type from another crate cannot implement this. Use a [`ParameterConversion`] for that.
+///
+/// [`ParameterConversion`]: crate::ParameterConversion
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used as a ROS 2 parameter",
     label = "not a parameter type",
@@ -143,8 +190,8 @@ impl From<Arc<[Arc<str>]>> for ParameterValue {
             `f64`, `String` or `PathBuf`, or a `Vec` of one of these",
     note = "`u64`, `usize`, `i128` and `u128` are missing because ROS 2 stores an integer as an \
             `i64`, which cannot hold their largest values",
-    note = "for any other type, use `declare_parameter_with` with a `ParameterConversion`, or \
-            implement `ParameterVariant` if the type is your own"
+    note = "for a type of your own, add `#[derive(ParameterVariant)]`. For one from another crate, \
+            use `declare_parameter_with` with a `ParameterConversion`"
 )]
 pub trait ParameterVariant:
     Into<ParameterValue>
@@ -654,3 +701,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "variant_tests.rs"]
+mod variant_tests;

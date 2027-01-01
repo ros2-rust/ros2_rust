@@ -1,6 +1,6 @@
 //! Collecting more than one error per expansion.
 //!
-//! A struct with several mistakes in it should report all of them, so that the user does not have
+//! A type with several mistakes in it should report all of them, so that the user does not have
 //! to fix them one compile at a time.
 
 /// Collects errors into a single [`syn::Error`], which becomes one compile error per mistake.
