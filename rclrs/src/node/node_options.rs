@@ -316,7 +316,6 @@ impl<'a> NodeOptions<'a> {
                 s: self.namespace.to_owned(),
             })?;
         let rcl_node_options = self.create_rcl_node_options()?;
-        let rcl_context = &mut *commands.context().handle.rcl_context.lock().unwrap();
 
         let handle = Arc::new(NodeHandle {
             // SAFETY: Getting a zero-initialized value is always safe.
@@ -326,6 +325,8 @@ impl<'a> NodeOptions<'a> {
             #[cfg(not(ros_distro = "humble"))]
             rosout_initialized: AtomicBool::new(false),
         });
+        // Lock after creating `handle` so the guard is released before `handle` is dropped on error.
+        let rcl_context = &mut *commands.context().handle.rcl_context.lock().unwrap();
 
         unsafe {
             // SAFETY:
@@ -424,10 +425,10 @@ impl<'a> NodeOptions<'a> {
             )
         };
         commands.add_to_wait_set(graph_change_waitable);
-        let _ = commands.run(node_graph_task(
+        drop(commands.run(node_graph_task(
             graph_change_receiver,
             graph_change_guard_condition,
-        ));
+        )));
 
         let node = Arc::new(NodeState {
             time_source: TimeSource::builder(self.clock_type)
@@ -438,7 +439,7 @@ impl<'a> NodeOptions<'a> {
             #[cfg(not(ros_distro = "humble"))]
             logger_service: Mutex::new(None),
             graph_change_action,
-            commands: Arc::clone(&commands),
+            commands: Arc::clone(commands),
             handle,
         });
         node.time_source.attach_node(&node);

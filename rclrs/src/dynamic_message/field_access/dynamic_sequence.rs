@@ -6,8 +6,6 @@ use std::{
 
 use rosidl_runtime_rs::{Sequence, SequenceAlloc, SequenceExceedsBoundsError};
 
-use super::check;
-
 // We cannot always use &Sequence<T> and &mut Sequence<T> as types for accessing sequence fields.
 // This is for two reasons:
 // 1.  The type T might be a sub-message, or a bounded string/wstring. These types have some
@@ -135,7 +133,7 @@ where
     }
 }
 
-impl<'msg, T> InnerSequence<T> for &'msg mut Sequence<T>
+impl<T> InnerSequence<T> for &mut Sequence<T>
 where
     T: PartialEq + SequenceAlloc,
 {
@@ -203,7 +201,8 @@ impl TypeErasedSequence {
         };
         let sequence_data =
             std::slice::from_raw_parts(self.data as *const u8, self.size * element_size);
-        check::<T>(sequence_data);
+        // These bytes store C elements, not Rust proxy objects. The proxy constructor
+        // receives each element-sized slice; the proxy itself has a different layout.
         sequence_data
             .chunks(element_size)
             .map(|bytes| T::new(bytes, metadata))
@@ -220,7 +219,8 @@ impl TypeErasedSequence {
         };
         let sequence_data =
             std::slice::from_raw_parts_mut(self.data as *mut u8, self.size * element_size);
-        check::<T>(sequence_data);
+        // These bytes store C elements, not Rust proxy objects. The proxy constructor
+        // receives each element-sized slice; the proxy itself has a different layout.
         sequence_data
             .chunks_mut(element_size)
             .map(|bytes| T::new(bytes, metadata))
@@ -277,7 +277,7 @@ where
 {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
-        &*self.elements
+        &self.elements
     }
 }
 
@@ -298,22 +298,22 @@ where
     ///
     /// [1]: rosidl_runtime_rs::Sequence::as_slice
     pub fn as_slice(&self) -> &[T] {
-        &*self.elements
+        &self.elements
     }
 }
 
 // ------------------------- impl for DynamicBoundedSequence -------------------------
 
-impl<'msg, T> BooSlice<'msg, T> {
+impl<T> BooSlice<'_, T> {
     fn as_slice(&self) -> &[T] {
         match self {
             BooSlice::Borrowed(slice) => slice,
-            BooSlice::Owned(boxed_slice) => &**boxed_slice,
+            BooSlice::Owned(boxed_slice) => boxed_slice,
         }
     }
 }
 
-impl<'msg, T> Debug for DynamicBoundedSequence<'msg, T>
+impl<T> Debug for DynamicBoundedSequence<'_, T>
 where
     T: Debug,
 {
@@ -322,7 +322,7 @@ where
     }
 }
 
-impl<'msg, T> Deref for DynamicBoundedSequence<'msg, T> {
+impl<T> Deref for DynamicBoundedSequence<'_, T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
         self.boo.as_slice()
@@ -360,7 +360,7 @@ where
     }
 }
 
-impl<'msg, T: SequenceAlloc> DynamicBoundedSequence<'msg, T> {
+impl<T: SequenceAlloc> DynamicBoundedSequence<'_, T> {
     /// See [`Sequence::as_slice()`][1].
     ///
     /// [1]: rosidl_runtime_rs::Sequence::as_slice
@@ -386,11 +386,20 @@ pub(super) type ResizeFunction =
 /// An unbounded sequence.
 ///
 /// This type dereferences to `&[T]` and `&mut [T]`.
-#[derive(PartialEq)]
 pub struct DynamicSequenceMut<'msg, T: DynamicSequenceElementMut<'msg>> {
     // This is either &mut Sequence<T> or ProxySequence<T>
     sequence: T::InnerSequence,
     resize_function: ResizeFunction,
+}
+
+impl<'msg, T> PartialEq for DynamicSequenceMut<'msg, T>
+where
+    T: DynamicSequenceElementMut<'msg>,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.sequence == other.sequence
+            && std::ptr::fn_addr_eq(self.resize_function, other.resize_function)
+    }
 }
 
 /// A bounded sequence whose upper bound is only known at runtime.
@@ -604,5 +613,51 @@ impl<'msg, T: DynamicSequenceElementMut<'msg>> DynamicBoundedSequenceMut<'msg, T
             self.inner.reset(len);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        DynamicMessage, DynamicMessageView, DynamicMessageViewMut, SimpleValue, SimpleValueMut,
+        Value, ValueMut,
+    };
+    use ros_env::builtin_interfaces::msg::rmw::Time;
+
+    #[test]
+    fn proxies_for_small_message_sequence() {
+        let message =
+            DynamicMessage::new("builtin_interfaces/msg/Time".try_into().unwrap()).unwrap();
+        let view = message.view();
+        let mut time = Time {
+            sec: 7,
+            nanosec: 42,
+        };
+        let sequence = TypeErasedSequence {
+            data: (&mut time as *mut Time).cast(),
+            size: 1,
+            capacity: 1,
+        };
+        // Time occupies 8 bytes, less than the Rust proxy's size.
+        // SAFETY: The sequence points to one initialized Time with matching metadata.
+        // Its storage remains alive and is not accessed while the proxies are borrowed.
+        let proxies = unsafe { sequence.proxy_elems::<DynamicMessageView>(view.structure()) };
+        let Some(Value::Simple(SimpleValue::Int32(sec))) = proxies[0].get("sec") else {
+            panic!("Expected Int32");
+        };
+        assert_eq!(*sec, 7);
+        drop(proxies);
+
+        // SAFETY: The same storage and metadata remain valid; immutable proxies were dropped.
+        let mut proxies =
+            unsafe { sequence.proxy_elems_mut::<DynamicMessageViewMut>(view.structure()) };
+        let Some(ValueMut::Simple(SimpleValueMut::Int32(sec))) = proxies[0].get_mut("sec") else {
+            panic!("Expected Int32");
+        };
+        *sec = 9;
+        drop(proxies);
+        assert_eq!(time.sec, 9);
+        assert_eq!(time.nanosec, 42);
     }
 }

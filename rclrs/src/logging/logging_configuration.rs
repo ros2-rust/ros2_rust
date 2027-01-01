@@ -1,52 +1,83 @@
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Mutex, OnceLock};
 
-use crate::{rcl_bindings::*, RclrsError, ToResult, ENTITY_LIFECYCLE_MUTEX};
+use crate::{rcl_bindings::*, RclrsError, ToResult, ENTITY_LIFECYCLE_MUTEX, LOGGING_SEVERITY_LOCK};
 
 struct LoggingConfiguration {
-    lifecycle: Mutex<Weak<LoggingLifecycle>>,
+    /// The number of contexts that currently use logging. rcl logging is global
+    /// to the process, so the first context configures it and the last one
+    /// finalizes it.
+    ///
+    /// Lock ordering: always lock this before [`ENTITY_LIFECYCLE_MUTEX`] and
+    /// [`LOGGING_SEVERITY_LOCK`]. Creating or dropping a context locks it, so
+    /// never do either of those while holding one of the other two locks.
+    users: Mutex<usize>,
 }
 
-pub(crate) struct LoggingLifecycle;
+fn logging_configuration() -> &'static LoggingConfiguration {
+    static CONFIGURATION: OnceLock<LoggingConfiguration> = OnceLock::new();
+    CONFIGURATION.get_or_init(|| LoggingConfiguration {
+        users: Mutex::new(0),
+    })
+}
+
+/// Keeps rcl logging configured for as long as it exists. Every context owns one.
+///
+/// The private field makes sure that it can only be created in this module, so
+/// that every instance is counted in [`LoggingConfiguration::users`].
+pub(crate) struct LoggingLifecycle(());
 
 impl LoggingLifecycle {
     fn new(args: &rcl_arguments_t) -> Result<Self, RclrsError> {
         // SAFETY:
         // * Lock the mutex as we cannot guarantee that rcl_* functions are protecting their global variables
+        // * Lock the severity lock as this sets logger levels and initializes rcutils logging
         // * This is only called by Self::configure, which requires that a valid context was passed to it
         // * No other preconditions for calling this function
         unsafe {
             let allocator = rcutils_get_default_allocator();
             let _lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+            let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
             rcl_logging_configure(args, &allocator).ok()?;
+            // rcl_logging_configure initializes rcutils logging without reporting
+            // whether that worked. Initializing again returns right away if it did.
+            *initialized = rcutils_logging_initialize().ok().is_ok();
         }
-        Ok(Self)
+        Ok(Self(()))
     }
 
     /// SAFETY: Ensure rcl_context_t is valid before passing it in.
     pub(crate) unsafe fn configure(
         context: &rcl_context_t,
-    ) -> Result<Arc<LoggingLifecycle>, RclrsError> {
-        static CONFIGURATION: OnceLock<LoggingConfiguration> = OnceLock::new();
-        let configuration = CONFIGURATION.get_or_init(|| LoggingConfiguration {
-            lifecycle: Mutex::new(Weak::new()),
-        });
-
-        let mut lifecycle = configuration.lifecycle.lock().unwrap();
-        if let Some(arc_lifecycle) = lifecycle.upgrade() {
-            return Ok(arc_lifecycle);
-        }
-        let arc_lifecycle = Arc::new(LoggingLifecycle::new(&context.global_arguments)?);
-        *lifecycle = Arc::downgrade(&arc_lifecycle);
-        Ok(arc_lifecycle)
+    ) -> Result<LoggingLifecycle, RclrsError> {
+        let mut users = logging_configuration().users.lock().unwrap();
+        let lifecycle = if *users == 0 {
+            Self::new(&context.global_arguments)?
+        } else {
+            Self(())
+        };
+        // A context that is still being dropped counts until its destructor is done.
+        *users += 1;
+        Ok(lifecycle)
     }
 }
 
 impl Drop for LoggingLifecycle {
     fn drop(&mut self) {
+        // Keep the user count locked through finalization so a new context
+        // cannot configure logging while the last lease is being finalized.
+        let mut users = logging_configuration().users.lock().unwrap();
+        *users -= 1;
+        if *users != 0 {
+            return;
+        }
         let _lock = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let mut initialized = LOGGING_SEVERITY_LOCK.write().unwrap();
         unsafe {
             rcl_logging_fini();
         }
+        // Make the next severity check confirm that rcutils logging is
+        // initialized instead of assuming it.
+        *initialized = false;
     }
 }
 

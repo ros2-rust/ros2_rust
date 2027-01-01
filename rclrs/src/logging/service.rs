@@ -1,10 +1,8 @@
 use ros_env::rcl_interfaces::{msg::rmw::*, srv::rmw::*};
 
 use crate::{
-    error::ToResult,
-    rcl_bindings::{rcutils_logging_get_logger_level, rcutils_logging_set_logger_level},
-    IntoPrimitiveOptions, LogSeverity, Node, QoSProfile, RclrsError, Service,
-    ENTITY_LIFECYCLE_MUTEX,
+    rcl_bindings::rcutils_logging_get_logger_level, set_logger_level, IntoPrimitiveOptions,
+    LogSeverity, Node, QoSProfile, RclrsError, Service, ENTITY_LIFECYCLE_MUTEX,
 };
 
 // The variables only exist to keep a strong reference to the services and are technically unused.
@@ -69,19 +67,7 @@ fn set_logger_levels(req: SetLoggerLevels_Request) -> SetLoggerLevels_Response {
                     reason: format!("Invalid logger severity value {}", entry.level).into(),
                 };
             };
-            let result = {
-                let c_name = entry.name.to_cstr();
-                let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
-                // SAFETY: The preconditions are:
-                // - we are passing in a valid CString, borrowed from the request String
-                // - the severity level is a known LogSeverity variant, checked above
-                // - not thread-safe, so we lock the global mutex before calling this
-                unsafe {
-                    rcutils_logging_set_logger_level(c_name.as_ptr(), severity.as_native() as i32)
-                }
-                .ok()
-            };
-            match result {
+            match set_logger_level(entry.name.to_cstr(), severity) {
                 Ok(()) => SetLoggerLevelsResult {
                     successful: true,
                     reason: Default::default(),
@@ -117,6 +103,32 @@ mod tests {
     use rosidl_runtime_rs::{seq, Sequence};
 
     use crate::*;
+
+    /// Setting a level can reallocate the severity map in rcutils, so the
+    /// service must wait until no log is reading that map.
+    #[test]
+    fn set_logger_levels_waits_for_severity_checks() {
+        let severity_check = LOGGING_SEVERITY_LOCK.read().unwrap();
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let setter = std::thread::spawn(move || {
+            let level = LoggerLevel {
+                name: "logger_svc_severity_lock".into(),
+                level: u32::from(LoggerLevel::LOG_LEVEL_WARN),
+            };
+            let response = super::set_logger_levels(SetLoggerLevels_Request {
+                levels: seq![level],
+            });
+            sender.send(response.results[0].successful).unwrap();
+        });
+
+        let while_checking = receiver.recv_timeout(Duration::from_millis(100));
+        drop(severity_check);
+        assert!(while_checking.is_err(), "the level changed during a check");
+
+        assert!(receiver.recv_timeout(Duration::from_secs(10)).unwrap());
+        setter.join().unwrap();
+    }
 
     /// Builds an executor with a node that advertises the logger services and
     /// a client node, both under the given namespace.

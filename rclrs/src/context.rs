@@ -84,7 +84,7 @@ pub(crate) struct ContextHandle {
     /// This ensures that logging does not get cleaned up until after this ContextHandle
     /// has dropped.
     #[allow(unused)]
-    logging: Arc<LoggingLifecycle>,
+    logging: LoggingLifecycle,
 }
 
 impl Default for Context {
@@ -318,5 +318,130 @@ mod tests {
         assert!(created_context.ok());
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod logging_lifetime_tests {
+    use super::*;
+    use crate::CreateBasicExecutor;
+    use std::{
+        fs::File,
+        io::{Read, Seek},
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    // Logging is process-global. Reexecute only this test so other parallel
+    // tests cannot keep a context alive and mask the last-reference transition.
+    fn isolated(test_name: &str, deferred: bool) {
+        const CHILD: &str = "RCLRS_LOGGING_LIFETIME_TEST_CHILD";
+        if std::env::var(CHILD).as_deref() == Ok(test_name) {
+            check_drop_order(deferred);
+            return;
+        }
+
+        // Send the output to files instead of pipes. The child would block once a
+        // pipe is full, because nothing reads it until the child has exited.
+        let mut stdout = tempfile::tempfile().unwrap();
+        let mut stderr = tempfile::tempfile().unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(CHILD, test_name)
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap())
+            .spawn()
+            .expect("failed to start isolated logging test");
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let mut timed_out = false;
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                timed_out = true;
+                let _ = child.kill();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let status = child.wait().unwrap();
+
+        let read = |file: &mut File| {
+            let mut bytes = Vec::new();
+            file.rewind().unwrap();
+            file.read_to_end(&mut bytes).unwrap();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let stdout = read(&mut stdout);
+        let stderr = read(&mut stderr);
+        assert!(
+            !timed_out && status.success(),
+            "isolated logging test failed (timeout={timed_out}):\n{stdout}\n{stderr}"
+        );
+        assert!(
+            stdout.contains("running 1 test") && stdout.contains("1 passed; 0 failed"),
+            "the isolated process did not execute exactly one test: {stdout}"
+        );
+    }
+
+    fn check_drop_order(deferred: bool) {
+        let old = Context::default();
+        let handle = Arc::try_unwrap(old.handle)
+            .unwrap_or_else(|_| panic!("the isolated context must be uniquely owned"));
+        // Detach the logging value without running its destructor yet. This models
+        // a context that is still being dropped while the next one is created,
+        // without depending on thread timing.
+        let pending = handle.logging;
+        drop(handle.rcl_context);
+
+        let pending = if deferred {
+            Some(pending)
+        } else {
+            drop(pending);
+            None
+        };
+        let context = Context::default();
+        drop(pending);
+
+        let context_weak = Arc::downgrade(&context.handle);
+        let executor = context.create_basic_executor();
+        let node_name = format!("logging_lifetime_node_{}", std::process::id());
+        let node = executor.create_node(node_name.as_str()).unwrap();
+        drop(context);
+        drop(executor);
+        assert!(context_weak.upgrade().is_some());
+        assert!(
+            node.get_publisher_names_and_types_by_node(&node_name, "")
+                .unwrap()
+                .contains_key("/rosout"),
+            "new context lost its /rosout publisher after old logging cleanup"
+        );
+        drop(node);
+        assert!(context_weak.upgrade().is_none());
+
+        // Once the last node has released its context, another context must
+        // still be able to initialize logging and create a rosout publisher.
+        let context = Context::default();
+        let executor = context.create_basic_executor();
+        let node_name = format!("logging_reinitialized_node_{}", std::process::id());
+        let node = executor.create_node(node_name.as_str()).unwrap();
+        assert!(node
+            .get_publisher_names_and_types_by_node(&node_name, "")
+            .unwrap()
+            .contains_key("/rosout"));
+    }
+
+    #[test]
+    fn test_logging_after_completed_drop() {
+        isolated(
+            "context::logging_lifetime_tests::test_logging_after_completed_drop",
+            false,
+        );
+    }
+
+    #[test]
+    fn test_logging_with_pending_drop() {
+        isolated(
+            "context::logging_lifetime_tests::test_logging_with_pending_drop",
+            true,
+        );
     }
 }

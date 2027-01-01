@@ -1,8 +1,13 @@
-use std::{borrow::Borrow, ffi::CString, sync::Arc};
+use std::{
+    borrow::Borrow,
+    ffi::{CStr, CString},
+    sync::Arc,
+};
 
 use crate::{
     rcl_bindings::{rcutils_logging_set_default_logger_level, rcutils_logging_set_logger_level},
     LogParams, LogSeverity, LoggerName, RclrsError, ToLogParams, ToResult, ENTITY_LIFECYCLE_MUTEX,
+    LOGGING_SEVERITY_LOCK,
 };
 
 /// Logger can be passed in as the first argument into one of the [logging][1]
@@ -58,7 +63,7 @@ impl Logger {
         if self.name.is_empty() {
             Self::new(child_name)
         } else {
-            Self::new(format!("{}.{}", &self.name, child_name.borrow()))
+            Self::new(format!("{}.{}", self.name, child_name.borrow()))
         }
     }
 
@@ -69,14 +74,7 @@ impl Logger {
 
     /// Set the severity level of this logger
     pub fn set_level(&self, severity: LogSeverity) -> Result<(), RclrsError> {
-        // SAFETY: The precondition are:
-        // - we are passing in a valid CString, which is already taken care of during construction of the Logger
-        // - the severity level is a valid value, which is guaranteed by the rigid enum definition
-        // - not thread-safe, so we lock the global mutex before calling this
-        let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
-        unsafe {
-            rcutils_logging_set_logger_level(self.c_name.as_ptr(), severity.as_native() as i32).ok()
-        }
+        set_logger_level(&self.c_name, severity)
     }
 
     /// Set the severity level of the default logger which acts as the root ancestor
@@ -84,12 +82,30 @@ impl Logger {
     pub fn set_default_level(severity: LogSeverity) {
         // SAFETY: The preconditions are:
         // - the severity level is a valid value, which is guaranteed by the rigid enum definition
-        // - not thread-safe, so we lock the global mutex before calling this
+        // - not thread-safe, so we lock the global mutex and the severity lock before calling this
         let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+        let _severity = LOGGING_SEVERITY_LOCK.write().unwrap();
         unsafe {
             rcutils_logging_set_default_logger_level(severity.as_native() as i32);
         }
     }
+}
+
+/// Sets the severity level of the logger with this name.
+///
+/// rcutils keeps the levels in one map for the whole process, keyed by logger
+/// name, so this affects every logger with this name. All code in rclrs that
+/// sets the level of a named logger must use this function, because it takes the
+/// locks that keep the map safe to read from other threads.
+pub(crate) fn set_logger_level(c_name: &CStr, severity: LogSeverity) -> Result<(), RclrsError> {
+    let _lifecycle = ENTITY_LIFECYCLE_MUTEX.lock().unwrap();
+    let _severity = LOGGING_SEVERITY_LOCK.write().unwrap();
+
+    // SAFETY: The preconditions are:
+    // - the name is a valid C string, which is guaranteed by the CStr type
+    // - the severity level is a valid value, which is guaranteed by the rigid enum definition
+    // - not thread-safe, so we hold the global mutex and the severity lock
+    unsafe { rcutils_logging_set_logger_level(c_name.as_ptr(), severity.as_native() as i32).ok() }
 }
 
 impl<'a> ToLogParams<'a> for &'a Logger {
