@@ -9,6 +9,7 @@ use crate::{dynamic_message::DynamicMessageError, rcl_bindings::*, DeclarationEr
 
 /// The main error type.
 #[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RclrsError {
     /// An error originating in the `rcl` layer.
     RclError {
