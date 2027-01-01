@@ -164,6 +164,9 @@ impl<'a, T: Clone + Send + Sync + 'static, W> ParameterBuilder<'a, T, W> {
     /// Sets the parameter's human readable constraints.
     /// These are not enforced by the library but are displayed on parameter description requests
     /// and can be used by integrators to understand complex constraints.
+    ///
+    /// This replaces the text that comes with the parameter's type, from
+    /// [`ParameterVariant::type_constraints`] or [`ParameterConversion::with_constraints`].
     pub fn constraints(mut self, constraints: impl Into<Arc<str>>) -> Self {
         self.options.constraints = constraints.into();
         self
@@ -1179,8 +1182,9 @@ impl ParameterInterface {
         self.declare_with(name, ParameterConversion::<T>::of_variant())
     }
 
-    /// Starts the declaration of a parameter whose type is described by `conversion`. The range is the
-    /// one that the conversion comes with, until the builder is given another.
+    /// Starts the declaration of a parameter whose type is described by `conversion`. The range and
+    /// the constraints are the ones that the conversion comes with, until the builder is given
+    /// others.
     pub(crate) fn declare_with<T: Clone + Send + Sync + 'static, W>(
         &self,
         name: Arc<str>,
@@ -1202,6 +1206,7 @@ impl ParameterInterface {
             }),
             options: ParameterOptions {
                 ranges: conversion.ranges().clone(),
+                constraints: conversion.constraints().unwrap_or_default().into(),
                 ..Default::default()
             },
             conversion,
@@ -2316,6 +2321,39 @@ mod tests {
         fn kind() -> ParameterKind {
             ParameterKind::String
         }
+
+        fn type_constraints() -> Option<Arc<str>> {
+            Some("one of: on, off".into())
+        }
+    }
+
+    #[test]
+    fn test_constraints_come_from_the_type_unless_the_declaration_has_its_own() {
+        let node = test_node("test_constraints_come_from_the_type");
+
+        // What `ros2 param describe` shows for a parameter
+        let constraints = |name: &str| {
+            let map = node.parameter_interface().parameter_map.lock().unwrap();
+            match map.storage.get(name) {
+                Some(ParameterStorage::Declared(it)) => it.options().constraints.to_string(),
+                _ => panic!("{name} is not declared"),
+            }
+        };
+
+        let of_type = node.declare_parameter("of_type").default(Switch::On);
+        let _of_type = of_type.mandatory().unwrap();
+        assert_eq!(constraints("of_type"), "one of: on, off");
+
+        let even = ParameterConversion::integer(|value: &i64| *value, Ok::<_, String>)
+            .with_constraints("an even number");
+
+        let of_conversion = node.declare_parameter_with("of_conversion", even.clone());
+        let _of_conversion = of_conversion.default(2).mandatory().unwrap();
+        assert_eq!(constraints("of_conversion"), "an even number");
+
+        let own = node.declare_parameter_with("own", even).default(2);
+        let _own = own.constraints("2 or 4").mandatory().unwrap();
+        assert_eq!(constraints("own"), "2 or 4");
     }
 
     fn rmw_string(value: &str) -> RmwParameterValue {

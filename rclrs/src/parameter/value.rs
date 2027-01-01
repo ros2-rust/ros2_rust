@@ -149,6 +149,20 @@ pub trait ParameterVariant:
 
     /// Returns the `ParameterKind` of the implemented type.
     fn kind() -> ParameterKind;
+
+    /// Describes in words which values this type accepts, such as `one of: velocity, position`.
+    ///
+    /// Every parameter in ROS 2 has a descriptor, which is what `ros2 param describe` shows. This
+    /// text goes into its `additional_constraints`, the field for rules that a range cannot
+    /// express. A declaration can replace it with [`ParameterBuilder::constraints`].
+    ///
+    /// The text is only shown. The conversion from [`ParameterValue`] is what has to refuse an
+    /// invalid value.
+    ///
+    /// [`ParameterBuilder::constraints`]: crate::ParameterBuilder::constraints
+    fn type_constraints() -> Option<Arc<str>> {
+        None
+    }
 }
 
 impl TryFrom<ParameterValue> for bool {
