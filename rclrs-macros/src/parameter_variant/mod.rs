@@ -13,12 +13,10 @@
 mod attrs;
 mod codegen;
 
-use std::collections::HashMap;
+use syn::{Data, DataEnum, DeriveInput, Fields, Ident, Member};
 
-use syn::{ext::IdentExt, Data, DataEnum, DeriveInput, Fields, Ident, Member};
-
-use crate::{errors::Errors, parameter_set::known_types::TypeShape};
-use attrs::{TypeAttrs, VariantAttrs};
+use crate::{errors::Errors, parameter_set::known_types::TypeShape, variant_names::variant_names};
+use attrs::TypeAttrs;
 
 /// How a Rust type is stored as a ROS 2 parameter.
 pub(crate) enum Strategy<'a> {
@@ -210,42 +208,28 @@ fn choice<'a>(data: &'a DataEnum, attrs: &TypeAttrs, errors: &mut Errors) -> Opt
         return None;
     }
 
-    let mut choices = Vec::new();
-
-    // Two variants with the same name could not be told apart when the value is read back
-    let mut seen: HashMap<String, &Ident> = HashMap::new();
-
     for variant in &data.variants {
         if !matches!(variant.fields, Fields::Unit) {
             errors.at(
                 &variant.fields,
                 "a variant with data cannot be stored as a single parameter, because only its \
-                 name is stored",
+                 name is stored. If each variant is a group of parameters, derive `ParameterSet` \
+                 instead",
             );
         }
+    }
 
-        let options = VariantAttrs::parse(&variant.attrs, errors);
+    let names = variant_names(data, "parameter", attrs.rename_all, errors);
 
-        // A name such as `r#type` only has the `r#` in Rust
-        let ident = variant.ident.unraw().to_string();
-        let name = match (&options.rename, attrs.rename_all) {
-            (Some(rename), _) => rename.value(),
-            (None, Some(convention)) => convention.apply(&ident),
-            (None, None) => ident,
-        };
-
-        if let Some(previous) = seen.insert(name.clone(), &variant.ident) {
-            errors.push(syn::Error::new(
-                variant.ident.span(),
-                format!("the variant `{previous}` is already stored as `{name}`"),
-            ));
-        }
-
-        choices.push(Choice {
+    let choices = data
+        .variants
+        .iter()
+        .zip(names)
+        .map(|(variant, name)| Choice {
             ident: &variant.ident,
             name,
-        });
-    }
+        })
+        .collect();
 
     Some(Strategy::Choice(choices))
 }

@@ -16,6 +16,9 @@
 //! and then nobody can implement `DeclareField` for it. The macro calls the parameter builder
 //! directly instead.
 //!
+//! An enum is a choice between groups of parameters. Each of its variants is handled like a struct,
+//! see [`enum_set`].
+//!
 //! The steps are:
 //!
 //! 1. [`attrs`] reads the attributes.
@@ -24,67 +27,58 @@
 
 mod attrs;
 mod codegen;
+mod enum_set;
 pub(crate) mod known_types;
 
-use syn::{ext::IdentExt, punctuated::Punctuated, Data, DeriveInput, Fields, Ident, Token};
+use quote::format_ident;
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, Ident, Member};
 
 use crate::errors::Errors;
 use attrs::{FieldAttrs, SetAttrs};
+use enum_set::EnumSet;
 use known_types::{option_inner, TypeShape};
 
-/// Writes the code for a struct with `#[derive(ParameterSet)]`, or reports what is wrong with it.
+/// Writes the code for a type with `#[derive(ParameterSet)]`, or reports what is wrong with it.
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut errors = Errors::default();
 
-    let set_attrs = SetAttrs::parse(&input.attrs, &mut errors);
+    let attrs = SetAttrs::parse(&input.attrs, &mut errors);
 
     if !input.generics.params.is_empty() {
         errors.at(
             &input.generics,
-            "`ParameterSet` cannot be derived for a generic struct: the parameters to declare \
-             have to be known when the struct is defined",
+            "`ParameterSet` cannot be derived for a generic type: the parameters to declare have \
+             to be known when the type is defined",
         );
     }
 
-    // Without fields there is nothing else to check
-    let named_fields = match named_fields(input) {
-        Ok(fields) => fields,
-        Err(error) => {
-            errors.push(error);
+    // Code that is based on a mistake would only add confusing errors of its own, so this stops
+    // before writing any if there was an error
+    match &input.data {
+        Data::Struct(data) => {
+            check_struct(input, &data.fields, &attrs, &mut errors);
+            let fields = Field::collect(&data.fields, &mut errors);
+
             errors.into_result()?;
-            unreachable!("an error was recorded");
+            Ok(codegen::generate_struct(input, &attrs, &fields))
         }
-    };
+        Data::Enum(data) => {
+            let set = EnumSet::new(data, &input.ident, &attrs, &mut errors);
 
-    // Check every field before giving up, so that all mistakes are reported at once
-    let mut fields = Vec::new();
-    for field in named_fields {
-        let attrs = FieldAttrs::parse(&field.attrs, &mut errors);
-        check_field(field, &attrs, &mut errors);
-        fields.push(Field::new(field, attrs));
+            errors.into_result()?;
+            Ok(codegen::generate_enum(input, &attrs, &set))
+        }
+        Data::Union(data) => Err(syn::Error::new(
+            data.union_token.span,
+            "`ParameterSet` cannot be derived for a union",
+        )),
     }
-
-    // Declaring the same name twice would only fail once the node runs
-    if let Some(duplicate) = duplicate_parameter_name(&fields) {
-        errors.at(
-            duplicate.ident,
-            format!(
-                "another field of this set already declares a parameter called `{}`",
-                duplicate.name
-            ),
-        );
-    }
-
-    // Code that is based on a mistake would only add confusing errors of its own
-    errors.into_result()?;
-
-    Ok(codegen::generate(input, &set_attrs, &fields))
 }
 
-/// One field of the struct, with everything that is needed to declare it.
+/// One field of a set, with everything that is needed to declare it.
 pub(crate) struct Field<'a> {
     /// The name of the field in Rust.
-    pub ident: &'a Ident,
+    pub member: Member,
 
     /// Who can use the field, such as `pub`.
     pub visibility: &'a syn::Visibility,
@@ -100,26 +94,58 @@ pub(crate) struct Field<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// Reads and checks all fields of a struct, or of one variant of an enum.
+    ///
+    /// This looks at every field before giving up, so that all mistakes are reported at once.
+    fn collect(fields: &'a Fields, errors: &mut Errors) -> Vec<Self> {
+        let mut collected = Vec::new();
+
+        for (member, field) in fields.members().zip(fields) {
+            let attrs = FieldAttrs::parse(&field.attrs, errors);
+            check_field(field, &attrs, errors);
+            collected.push(Self::new(member, field, attrs));
+        }
+
+        // Declaring the same name twice would only fail once the node runs
+        if let Some(duplicate) = duplicate_parameter_name(&collected) {
+            errors.at(
+                &duplicate.member,
+                format!(
+                    "another field already declares a parameter called `{}`",
+                    duplicate.name
+                ),
+            );
+        }
+
+        collected
+    }
+
     /// Combines a field with its options. The parameter has the name of the field unless there is a
     /// `rename`.
-    fn new(field: &'a syn::Field, attrs: FieldAttrs) -> Self {
-        let ident = field
-            .ident
-            .as_ref()
-            .expect("the struct was checked to have named fields");
-
-        let name = match &attrs.rename {
-            Some(rename) => rename.value(),
+    fn new(member: Member, field: &'a syn::Field, attrs: FieldAttrs) -> Self {
+        let name = match (&attrs.rename, &member) {
+            (Some(rename), _) => rename.value(),
             // A name such as `type` is written `r#type` in Rust, but only there
-            None => ident.unraw().to_string(),
+            (None, Member::Named(ident)) => ident.unraw().to_string(),
+            (None, Member::Unnamed(index)) => index.index.to_string(),
         };
 
         Self {
-            ident,
+            member,
             visibility: &field.vis,
             ty: &field.ty,
             name,
             attrs,
+        }
+    }
+
+    /// The name of a variable in the generated code that belongs to this field, such as
+    /// `__handle_rate`.
+    pub fn variable(&self, prefix: &str) -> Ident {
+        match &self.member {
+            // This leaves out the `r#` of a name such as `r#type`
+            Member::Named(ident) => format_ident!("{}_{}", prefix, ident),
+            Member::Unnamed(index) => format_ident!("{}_{}", prefix, index),
         }
     }
 
@@ -140,32 +166,35 @@ impl<'a> Field<'a> {
     }
 }
 
-/// The fields of the struct. Each of them needs a name, since that is also the name of its
-/// parameter.
-fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<syn::Field, Token![,]>> {
-    let error = |span, message| Err(syn::Error::new(span, message));
+/// Reports a struct without named fields, and options that are only for an enum.
+fn check_struct(input: &DeriveInput, fields: &Fields, attrs: &SetAttrs, errors: &mut Errors) {
+    match fields {
+        Fields::Named(_) => {}
+        Fields::Unnamed(_) => errors.at(
+            fields,
+            "`ParameterSet` requires named fields, because each field's name is the name of the \
+             parameter it declares",
+        ),
+        Fields::Unit => errors.at(
+            &input.ident,
+            "`ParameterSet` requires a struct with at least one field",
+        ),
+    }
 
-    match &input.data {
-        Data::Struct(data) => match &data.fields {
-            Fields::Named(fields) => Ok(&fields.named),
-            Fields::Unnamed(fields) => error(
-                fields.paren_token.span.join(),
-                "`ParameterSet` requires named fields, because each field's name is the name of \
-                 the parameter it declares",
-            ),
-            Fields::Unit => error(
-                input.ident.span(),
-                "`ParameterSet` requires a struct with at least one field",
-            ),
-        },
-        Data::Enum(data) => error(
-            data.enum_token.span,
-            "`ParameterSet` cannot yet be derived for an enum",
-        ),
-        Data::Union(data) => error(
-            data.union_token.span,
-            "`ParameterSet` cannot be derived for a union",
-        ),
+    if let Some(tag) = &attrs.tag {
+        errors.at(
+            tag,
+            "`tag` is the name of the parameter that says which variant of an enum is used, so it \
+             has no meaning for a struct",
+        );
+    }
+
+    if let Some((span, _)) = &attrs.rename_all {
+        errors.push(syn::Error::new(
+            *span,
+            "`rename_all` is for the names of the variants of an enum, so it has no meaning for a \
+             struct. Use `#[param(rename = \"...\")]` on a field to rename its parameter",
+        ));
     }
 }
 

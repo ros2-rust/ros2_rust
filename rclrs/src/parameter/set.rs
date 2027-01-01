@@ -1,10 +1,10 @@
-//! Declaring a group of parameters from a Rust struct.
+//! Declaring a group of parameters from a Rust struct or enum.
 //!
-//! A [`ParameterSet`] is a struct whose fields are parameters. This module has the traits behind
-//! it. `#[derive(ParameterSet)]`, from the crate `rclrs-macros`, implements them for a struct of
-//! the user.
+//! A [`ParameterSet`] is a type whose fields are parameters. This module has the traits behind it.
+//! `#[derive(ParameterSet)]`, from the crate `rclrs-macros`, implements them for a type of the
+//! user.
 //!
-//! There are always two structs. The user writes the one with plain values, and the derive adds one
+//! There are always two types. The user writes the one with plain values, and the derive adds one
 //! with the parameter handles, which implements [`ParameterSetHandles`].
 //!
 //! A macro only sees the text of a type, so it cannot know whether a field is a single parameter or
@@ -18,15 +18,18 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::{
     AvailableValues, DeclarationError, NodeState, OptionalParameter, ParameterBuilder,
-    ParameterValue, ParameterVariant,
+    ParameterValue, ParameterVariant, ReadOnlyParameter,
 };
 
-/// A struct whose fields describe a group of ROS 2 parameters.
+/// A Rust type that describes a group of ROS 2 parameters.
 ///
-/// Implement it with `#[derive(ParameterSet)]`. The fields hold plain values, and the names of the
-/// fields are the names of the parameters. A field can also be another parameter set. In ROS 2 the
-/// names of its parameters then start with the name of the field and a dot. That gives the struct
-/// the same shape as the YAML file that configures the node.
+/// Implement it with `#[derive(ParameterSet)]`, usually on a struct. The fields hold plain values,
+/// and the names of the fields are the names of the parameters. A field can also be another
+/// parameter set. In ROS 2 the names of its parameters then start with the name of the field and a
+/// dot. That gives the struct the same shape as the YAML file that configures the node.
+///
+/// An enum is for a choice between several groups, see
+/// [below](#a-choice-between-groups).
 ///
 /// There are three ways to declare a set:
 ///
@@ -90,13 +93,60 @@ use crate::{
 ///     limits:
 ///       max_force: 80.0
 /// ```
+///
+/// # A choice between groups
+///
+/// Some configurations are one of several things, and each needs other parameters. That is an enum:
+///
+/// ```
+/// use rclrs::*;
+///
+/// #[derive(ParameterSet, Debug, PartialEq)]
+/// #[parameters(default = Self::Disabled, rename_all = "snake_case")]
+/// enum SensorConfig {
+///     Lidar {
+///         /// Scans per second.
+///         #[param(default = 30)]
+///         rate: i64,
+///     },
+///     Camera(CameraConfig),
+///     Disabled,
+/// }
+///
+/// #[derive(ParameterSet, Debug, PartialEq)]
+/// struct CameraConfig {
+///     topic: String,
+/// }
+///
+/// let executor = Context::default().create_basic_executor();
+/// let node = executor.create_node("sensor")?;
+///
+/// let config: SensorConfig = node.load_parameters()?;
+/// assert_eq!(config, SensorConfig::Disabled);
+/// # Ok::<(), RclrsError>(())
+/// ```
+///
+/// A string parameter called `type` says which variant is used. Only the parameters of that variant
+/// are declared, right next to it:
+///
+/// ```yaml
+/// sensor:
+///   ros__parameters:
+///     type: lidar
+///     rate: 20
+/// ```
+///
+/// The type is read-only, since it decides which parameters there are. Choosing another variant
+/// means restarting the node. If the parameter file sets parameters of another variant, they are
+/// ignored.
 pub trait ParameterSet: Sized {
-    /// The struct with the parameter handles. It has the same fields as this one.
+    /// The type with the parameter handles. For a struct it has the same fields. For an enum it has
+    /// a field `variant`, which is an enum with the same variants.
     type Handles: ParameterSetHandles<Values = Self>;
 
     /// The namespace of the parameters when this set is declared on a node.
     ///
-    /// It is empty unless the struct has `#[parameters(namespace = "...")]`. A nested set does not
+    /// It is empty unless the type has `#[parameters(namespace = "...")]`. A nested set does not
     /// use it, since its parameters are named after the field.
     const NAMESPACE: &'static str;
 
@@ -107,7 +157,10 @@ pub trait ParameterSet: Sized {
     ///
     /// 1. The `default` that is given here.
     /// 2. The `#[param(default = ...)]` of the field.
-    /// 3. The `#[parameters(default = ...)]` of the struct.
+    /// 3. The `#[parameters(default = ...)]` of the type.
+    ///
+    /// The variant of an enum also comes from the first of these that exists, except that there is
+    /// no field for it.
     ///
     /// If one of the declarations fails, the parameters that were already declared are undeclared
     /// again.
@@ -118,9 +171,9 @@ pub trait ParameterSet: Sized {
     ) -> Result<Self::Handles, ParameterSetError>;
 }
 
-/// The parameter handles of a [`ParameterSet`], in a struct that the derive macro generates.
+/// The parameter handles of a [`ParameterSet`], in a type that the derive macro generates.
 pub trait ParameterSetHandles {
-    /// The struct with the plain values.
+    /// The type with the plain values.
     type Values;
 
     /// Reads the current value of every parameter.
@@ -224,15 +277,47 @@ pub struct Writable;
 pub struct ReadOnly;
 
 /// A nested set that can have `#[param(flatten)]`. Its parameters are then declared without the
-/// name of the field in front.
+/// name of the field in front. A set in a variant of an enum, such as `Camera(CameraConfig)`, is
+/// declared in the same way.
 ///
-/// This is not implemented for a single parameter, which would be left without a name.
+/// ```
+/// # use rclrs::*;
+/// #[derive(ParameterSet)]
+/// struct CameraConfig {
+///     topic: String,
+/// }
+///
+/// #[derive(ParameterSet)]
+/// enum SensorConfig {
+///     Camera(CameraConfig),
+///     Disabled,
+/// }
+/// ```
+///
+/// This is not implemented for a single parameter, which would be left without a name:
+///
+/// ```compile_fail,E0277
+/// # use rclrs::*;
+/// #[derive(ParameterVariant, Clone)]
+/// enum Mode {
+///     Color,
+///     Gray,
+/// }
+///
+/// #[derive(ParameterSet)]
+/// enum SensorConfig {
+///     Camera(Mode),
+///     Disabled,
+/// }
+/// ```
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be flattened into the parameter set that contains it",
     label = "not a parameter set",
     note = "`#[param(flatten)]` declares the parameters of a nested set without the name of the \
-            field in front, so it only works for a type with `#[derive(ParameterSet)]`"
+            field in front, so it only works for a type with `#[derive(ParameterSet)]`",
+    note = "the same is true for the type in a variant such as `Camera(CameraConfig)`. For a \
+            single value, use a variant with named fields instead"
 )]
 pub trait DeclareFlattened<M = Writable>: DeclareField<M> {
     /// Declares the parameters of the nested set in the namespace of its parent.
@@ -416,6 +501,43 @@ pub fn join_parameter_name(prefix: &str, name: &str) -> String {
     }
 }
 
+/// Declares the parameter that says which variant of an enum is used, such as `sensor.type`.
+///
+/// It is read-only and only accepts one of `names`. `default` is the name for when there is no
+/// override and no value from before the declaration.
+#[doc(hidden)]
+pub fn declare_variant_tag(
+    node: &NodeState,
+    name: &str,
+    description: &str,
+    names: &'static [&'static str],
+    default: Option<&'static str>,
+) -> Result<ReadOnlyParameter<Arc<str>>, ParameterSetError> {
+    let valid_names = names.join(", ");
+
+    let mut builder = node
+        .declare_parameter::<Arc<str>>(name)
+        .description(description)
+        .constraints(format!("one of: {valid_names}"))
+        .validate(move |value: &Arc<str>| {
+            if names.contains(&&**value) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "unknown variant '{value}', expected one of: {valid_names}"
+                ))
+            }
+        });
+
+    if let Some(default) = default {
+        builder = builder.default(default.into());
+    }
+
+    builder
+        .read_only()
+        .map_err(|error| ParameterSetError::new(name, error))
+}
+
 // An optional parameter. This is implemented for all types at once and not by the macro below.
 // Another crate can use that macro for its own type, but Rust would not let it implement a trait of
 // rclrs for an `Option`.
@@ -580,3 +702,7 @@ declare_parameter_field!(
 #[cfg(test)]
 #[path = "set_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "enum_set_tests.rs"]
+mod enum_tests;
