@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/ros2-rust/ros2_rust/compare/v0.8.0...v0.9.0) - 2027-01-01
+
+### Fixed
+
+- *(wait_set)* re-register the rcl wait set when a callback fails ([#719](https://github.com/ros2-rust/ros2_rust/pull/719))
+- *(dynamic-message)* Avoid proxy layout checks on C sequence data ([#732](https://github.com/ros2-rust/ros2_rust/pull/732))
+- *(wait_set)* execute only the entities rcl_wait marked ready ([#753](https://github.com/ros2-rust/ros2_rust/pull/753))
+- return an error for empty-array parameter overrides instead of panicking ([#638](https://github.com/ros2-rust/ros2_rust/pull/638))
+- *(build)* rerun rclrs's build script when AMENT_PREFIX_PATH changes ([#718](https://github.com/ros2-rust/ros2_rust/pull/718))
+- size Lyrical primitive and string sequence fields correctly ([#714](https://github.com/ros2-rust/ros2_rust/pull/714))
+- *(error)* use the 4XXX rcl_action return codes on Kilted and later ([#730](https://github.com/ros2-rust/ros2_rust/pull/730))
+- *(bindings)* restore rolling bindings and skip unlinkable statics ([#745](https://github.com/ros2-rust/ros2_rust/pull/745))
+- [**breaking**] default timers to the node clock ([#735](https://github.com/ros2-rust/ros2_rust/pull/735))
+- *(action)* prevent action client from dropping responses ([#728](https://github.com/ros2-rust/ros2_rust/pull/728))
+- prevent stale until_promise_resolved watchers from halting later spins ([#716](https://github.com/ros2-rust/ros2_rust/pull/716))
+
+### Other
+
+- run clippy, rustdoc and the Windows tests again ([#684](https://github.com/ros2-rust/ros2_rust/pull/684))
+- merge the Linux workflows into ci.yml and run cargo test again ([#746](https://github.com/ros2-rust/ros2_rust/pull/746))
+- *(logging)* skip disabled log calls ([#721](https://github.com/ros2-rust/ros2_rust/pull/721))
+- *(bindings)* regenerate bindings for jazzy ([#754](https://github.com/ros2-rust/ros2_rust/pull/754))
+- Add support for logging services ([#643](https://github.com/ros2-rust/ros2_rust/pull/643))
+- *(action)* await goal result in test_action_slow_cancel ([#752](https://github.com/ros2-rust/ros2_rust/pull/752))
+- *(bindings)* regenerate bindings for rolling ([#710](https://github.com/ros2-rust/ros2_rust/pull/710))
+
 ## [0.8.0](https://github.com/ros2-rust/ros2_rust/compare/v0.7.0...v0.8.0) - 2026-09-23
 
 ### Added
