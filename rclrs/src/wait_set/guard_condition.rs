@@ -34,7 +34,7 @@ pub struct GuardCondition {
 // SAFETY: rcl_guard_condition is the only member that doesn't implement Send, and it is designed to be accessed from other threads
 unsafe impl Send for rcl_guard_condition_t {}
 // SAFETY: We make sure internally to defend all invariants of the unowned
-// pointer.
+// pointer. Its owner is Send as well.
 unsafe impl Send for InnerGuardConditionHandle {}
 
 impl GuardCondition {
@@ -95,7 +95,7 @@ impl GuardCondition {
     pub(crate) unsafe fn from_rcl(
         context: &Arc<ContextHandle>,
         rcl_guard_condition: *const rcl_guard_condition_t,
-        owner: Box<dyn Any>,
+        owner: Box<dyn Any + Send>,
         callback: Option<Box<dyn FnMut() + Send + Sync>>,
     ) -> (Self, Waitable) {
         let rcl_guard_condition = Mutex::new(InnerGuardConditionHandle::Unowned {
@@ -151,7 +151,7 @@ pub enum InnerGuardConditionHandle {
         /// This somehow holds a shared reference to the owner of the guard
         /// condition. We need to hold onto this to ensure the guard condition
         /// remains valid.
-        owner: Box<dyn Any>,
+        owner: Box<dyn Any + Send>,
     },
 }
 
@@ -233,5 +233,19 @@ mod tests {
 
         assert_send::<GuardCondition>();
         assert_sync::<GuardCondition>();
+    }
+
+    /// The handle is `Send`, so everything in it has to be.
+    #[test]
+    fn owners_can_change_threads() {
+        fn assert_send_value(_: &impl Send) {}
+
+        let handle = InnerGuardConditionHandle::Unowned {
+            handle: std::ptr::null(),
+            owner: Box::new(()),
+        };
+        if let InnerGuardConditionHandle::Unowned { owner, .. } = &handle {
+            assert_send_value(owner);
+        }
     }
 }
