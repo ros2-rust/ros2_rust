@@ -104,6 +104,25 @@ impl<'a> RclNodeParamsIter<'a> {
 /// with a given prefix.
 pub(crate) type ParameterOverrideMap = BTreeMap<String, ParameterValue>;
 
+/// Returns whether a node name from a parameter file matches a fully qualified node name.
+///
+/// As in rclcpp and rclpy, `*` stands for exactly one part of the name between slashes, and `**`
+/// for any number of parts, also none.
+fn matches_node_name(pattern: &str, node_fqn: &str) -> bool {
+    fn matches(pattern: &[&str], name: &[&str]) -> bool {
+        match pattern.split_first() {
+            None => name.is_empty(),
+            Some((&"**", rest)) => (0..=name.len()).any(|skipped| matches(rest, &name[skipped..])),
+            Some((&part, rest)) => name.split_first().is_some_and(|(&first, name)| {
+                (part == "*" || part == first) && matches(rest, name)
+            }),
+        }
+    }
+    let pattern: Vec<_> = pattern.split('/').skip(1).collect();
+    let name: Vec<_> = node_fqn.split('/').skip(1).collect();
+    matches(&pattern, &name)
+}
+
 /// Similar to `rclcpp::detail::resolve_parameter_overrides`, but returns a map instead of
 /// a vector.
 ///
@@ -119,25 +138,23 @@ pub(crate) unsafe fn resolve_parameter_overrides(
         for rcl_arguments in [rcl_global_arguments, rcl_node_arguments] {
             let mut rcl_params = std::ptr::null_mut();
             rcl_arguments_get_param_overrides(rcl_arguments, &mut rcl_params).ok()?;
-            // Check for the /** node first, and later overwrite with the more specific node
-            // parameters, if they exist
-            for name_to_match in ["/**", node_fqn] {
-                for (node_name, node_params) in RclParamsIter::new(rcl_params) {
-                    if node_name == name_to_match {
-                        for (param_name, variant) in RclNodeParamsIter::new(node_params) {
-                            // An empty array (`[]`) has no element type, so it cannot be converted.
-                            let Some(value) = ParameterValue::from_rcl_variant(variant) else {
-                                rcl_yaml_node_struct_fini(rcl_params);
-                                return Err(RclrsError::RclError {
-                                    code: RclReturnCode::InvalidArgument,
-                                    msg: Some(RclErrorMsg(format!(
-                                        "parameter override '{param_name}' has an empty array \
-                                        or ambiguous value whose type cannot be determined"
-                                    ))),
-                                });
-                            };
-                            map.insert(param_name, value);
-                        }
+            // Every matching entry in the order it was given, so that a later one overwrites an
+            // earlier one, whether its node name is written out or is a wildcard.
+            for (node_name, node_params) in RclParamsIter::new(rcl_params) {
+                if matches_node_name(&node_name, node_fqn) {
+                    for (param_name, variant) in RclNodeParamsIter::new(node_params) {
+                        // An empty array (`[]`) has no element type, so it cannot be converted.
+                        let Some(value) = ParameterValue::from_rcl_variant(variant) else {
+                            rcl_yaml_node_struct_fini(rcl_params);
+                            return Err(RclrsError::RclError {
+                                code: RclReturnCode::InvalidArgument,
+                                msg: Some(RclErrorMsg(format!(
+                                    "parameter override '{param_name}' has an empty array \
+                                     or ambiguous value whose type cannot be determined"
+                                ))),
+                            });
+                        };
+                        map.insert(param_name, value);
                     }
                 }
             }
@@ -267,6 +284,81 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    /// Resolves the overrides of `/my_ns/my_node` for one parameter file.
+    fn overrides_from(param_file_contents: &str) -> ParameterOverrideMap {
+        let mut arguments = convert_to_rcl_arguments(param_file_contents).unwrap();
+        let mut no_arguments = unsafe { rcl_get_zero_initialized_arguments() };
+        // SAFETY: Both arguments are initialized, and are finalized only afterwards.
+        unsafe {
+            rcl_parse_arguments(
+                0,
+                std::ptr::null(),
+                rcutils_get_default_allocator(),
+                &mut no_arguments,
+            );
+            let map =
+                resolve_parameter_overrides("/my_ns/my_node", &no_arguments, &arguments).unwrap();
+            rcl_arguments_fini(&mut arguments);
+            rcl_arguments_fini(&mut no_arguments);
+            map
+        }
+    }
+
+    #[test]
+    fn a_later_wildcard_overrides_the_node_name() {
+        // As in rclcpp and rclpy: launch_ros writes a launch file's own values under `/**`,
+        // after the node's parameter files, so they have to win.
+        let map = overrides_from(
+            r#"
+/my_ns/my_node:
+    ros__parameters:
+        both: 1
+        named: 1
+/**:
+    ros__parameters:
+        both: 2
+        wildcard: 2
+"#,
+        );
+        assert_eq!(map["both"], ParameterValue::Integer(2));
+        assert_eq!(map["named"], ParameterValue::Integer(1));
+        assert_eq!(map["wildcard"], ParameterValue::Integer(2));
+    }
+
+    #[test]
+    fn wildcards_match_parts_of_the_node_name() {
+        let map = overrides_from(
+            r#"
+/**/my_node:
+    ros__parameters:
+        a: 1
+/*/my_node:
+    ros__parameters:
+        b: 1
+/my_ns/**:
+    ros__parameters:
+        c: 1
+/my_ns/*:
+    ros__parameters:
+        d: 1
+/*/*:
+    ros__parameters:
+        e: 1
+/**/other_node:
+    ros__parameters:
+        x: 1
+/*:
+    ros__parameters:
+        y: 1
+/other_ns/**:
+    ros__parameters:
+        z: 1
+"#,
+        );
+        let names: Vec<_> = map.keys().map(String::as_str).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e"]);
     }
 
     #[test]
