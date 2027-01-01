@@ -8,7 +8,7 @@ use rosidl_runtime_rs::Sequence;
 
 use super::{OnChangeCallback, ParameterMap};
 use crate::{
-    parameter::{DeclaredValue, ParameterKind, ParameterStorage},
+    parameter::{ParameterKind, ParameterStorage},
     IntoPrimitiveOptions, Node, QoSProfile, RclrsError, Service,
 };
 
@@ -60,7 +60,7 @@ fn describe_parameters(
                         description: storage.options.description.clone().into(),
                         additional_constraints: storage.options.constraints.clone().into(),
                         dynamic_typing: matches!(storage.kind, ParameterKind::Dynamic),
-                        read_only: matches!(storage.value, DeclaredValue::ReadOnly(_)),
+                        read_only: storage.read_only,
                         floating_point_range,
                         integer_range,
                     }
@@ -105,23 +105,8 @@ fn get_parameters(req: GetParameters_Request, map: &ParameterMap) -> GetParamete
         .into_iter()
         .map(|name| {
             let name = name.to_cstr().to_str().ok()?;
-            let Some(storage) = map.storage.get(name) else {
-                return Some(ParameterValue::default());
-            };
-            match storage {
-                ParameterStorage::Declared(storage) => match &storage.value {
-                    DeclaredValue::Mandatory(v) => Some(v.read().unwrap().clone().into()),
-                    DeclaredValue::Optional(v) => Some(
-                        v.read()
-                            .unwrap()
-                            .clone()
-                            .map(|v| v.into())
-                            .unwrap_or_default(),
-                    ),
-                    DeclaredValue::ReadOnly(v) => Some(v.clone().into()),
-                },
-                ParameterStorage::Undeclared(value) => Some(value.clone().into()),
-            }
+            let value = map.storage.get(name).and_then(|storage| storage.value());
+            Some(value.map(|value| value.into()).unwrap_or_default())
         })
         .collect::<Option<_>>()
         .unwrap_or_default();
