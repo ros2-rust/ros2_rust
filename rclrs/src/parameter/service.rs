@@ -29,7 +29,7 @@ pub struct ParameterService {
     set_parameters_atomically_service: Service<SetParametersAtomically>,
 }
 
-fn describe_parameters(
+pub(super) fn describe_parameters(
     req: DescribeParameters_Request,
     map: &ParameterMap,
 ) -> DescribeParameters_Response {

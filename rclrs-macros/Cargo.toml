@@ -1,0 +1,30 @@
+# This crate is a workspace of its own and not a member of the one in the parent directory. That way
+# it can be built without the dependencies of rclrs, which need a ROS installation.
+[workspace]
+
+[package]
+name = "rclrs-macros"
+# None of this is inherited from the workspace in the parent directory. `cargo ament-build` copies
+# this file to the install directory, where that workspace does not exist.
+version = "0.8.0"
+authors = ["Mathieu David <mathieudavid@mathieudavid.org>"]
+edition = "2021"
+license = "Apache-2.0"
+description = "Procedural macros for rclrs, a ROS 2 client library for Rust"
+rust-version = "1.85"
+
+[lib]
+path = "src/lib.rs"
+proc-macro = true
+
+# Please keep the list of dependencies alphabetically sorted,
+# and also state why each dependency is needed.
+[dependencies]
+# Needed to build up the generated code
+proc-macro2 = "1.0"
+
+# Needed to write the generated code as a template
+quote = "1.0"
+
+# Needed to parse the annotated struct and its attributes
+syn = { version = "2.0", features = ["full"] }

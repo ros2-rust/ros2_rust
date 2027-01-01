@@ -33,6 +33,16 @@ jobs:
           token: ${{ steps.generate-token.outputs.token }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      # rclrs needs the matching version of rclrs-macros on crates.io, so that goes first
+      - name: Release rclrs-macros
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+          manifest_path: rclrs-macros/Cargo.toml
+          config: rclrs-macros/release-plz.toml
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
       - name: Run release-plz
         uses: release-plz/action@v0.5
         with:
@@ -69,6 +79,41 @@ jobs:
           token: ${{ steps.generate-token.outputs.token }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Open the release PR of rclrs-macros
+        id: macros
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+          manifest_path: rclrs-macros/Cargo.toml
+          config: rclrs-macros/release-plz.toml
+        env:
+          GITHUB_TOKEN: ${{ steps.generate-token.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      # rclrs depends on an exact version of rclrs-macros. release-plz only updates dependencies
+      # that have a path, which this one cannot have, so this adds the new version to the release
+      # PR. When release-plz updates the PR it overwrites this commit, and this step adds it again.
+      - name: Update the version of rclrs-macros in rclrs
+        if: ${{ steps.macros.outputs.prs_created == 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          BRANCH: ${{ fromJSON(steps.macros.outputs.pr).head_branch }}
+          VERSION: ${{ fromJSON(steps.macros.outputs.pr).releases[0].version }}
+        run: |
+          file=rclrs/Cargo.toml
+          sed -i "s/^rclrs-macros = \"=.*\"$/rclrs-macros = \"=$VERSION\"/" "$file"
+
+          # Fail if the line was not found, for example because it is written differently now
+          grep -qxF "rclrs-macros = \"=$VERSION\"" "$file"
+
+          # Commits made through the API are signed and belong to the bot
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/$file" \
+            -f message="chore: use rclrs-macros $VERSION in rclrs" \
+            -f branch="$BRANCH" \
+            -f sha="$(git rev-parse "HEAD:$file")" \
+            -f content="$(base64 -w0 "$file")"
+
+          # The next step needs a clean checkout
+          git checkout -- "$file"
       - name: Run release-plz
         uses: release-plz/action@v0.5
         with:
