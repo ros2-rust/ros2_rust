@@ -7,8 +7,8 @@ use std::{
 use tokio::sync::watch;
 
 use super::{
-    DeclarationError, ParameterKind, ParameterOptions, ParameterValue, ParameterValueError,
-    ParameterVariant,
+    DeclarationError, ParameterConversion, ParameterKind, ParameterOptions, ParameterValue,
+    ParameterValueError,
 };
 
 /// The user's own check. It returns the reason if it refuses the value.
@@ -31,6 +31,9 @@ pub(super) type Notify = Box<dyn FnOnce() + Send>;
 /// Both write through [`ParameterCell::accept`], so a value is held to the same rules whether
 /// it comes from the handle, from [`Parameters::set`](super::Parameters::set) or from a service.
 pub(super) struct ParameterCell<T> {
+    /// Translates between `T` and the ROS 2 form of a value.
+    conversion: ParameterConversion<T>,
+
     /// The description, constraints and ranges. Only the ranges are enforced.
     options: ParameterOptions,
 
@@ -86,9 +89,9 @@ impl Debug for dyn DeclaredParameter {
     }
 }
 
-impl<T: ParameterVariant> DeclaredParameter for ParameterCell<T> {
+impl<T: Clone + Send + Sync + 'static> DeclaredParameter for ParameterCell<T> {
     fn kind(&self) -> ParameterKind {
-        T::kind()
+        self.conversion.kind()
     }
 
     fn options(&self) -> &ParameterOptions {
@@ -118,10 +121,11 @@ impl<T: ParameterVariant> DeclaredParameter for ParameterCell<T> {
     }
 }
 
-impl<T: ParameterVariant> ParameterCell<T> {
+impl<T: Clone + Send + Sync + 'static> ParameterCell<T> {
     /// Creates the cell for a parameter that is being declared, holding its initial value to the
     /// same checks as every later one.
     pub(super) fn new(
+        conversion: ParameterConversion<T>,
         options: ParameterOptions,
         read_only: bool,
         validate: Option<ValidateCallback<T>>,
@@ -130,6 +134,7 @@ impl<T: ParameterVariant> ParameterCell<T> {
         let (change_tx, _) = watch::channel(());
 
         let mut cell = Self {
+            conversion,
             options,
             read_only,
             validate,
@@ -139,14 +144,16 @@ impl<T: ParameterVariant> ParameterCell<T> {
         };
 
         if let Some(initial_value) = initial_value {
-            let value = cell.accept(initial_value.into()).map_err(|err| match err {
-                ParameterValueError::OutOfRange => DeclarationError::InitialValueOutOfRange,
-                ParameterValueError::Invalid(reason)
-                | ParameterValueError::ValidationFailed(reason) => {
-                    DeclarationError::InitialValueRejected(reason)
-                }
-                other => DeclarationError::InitialValueRejected(other.to_string()),
-            })?;
+            let value = cell
+                .accept(cell.conversion.to_value(&initial_value))
+                .map_err(|err| match err {
+                    ParameterValueError::OutOfRange => DeclarationError::InitialValueOutOfRange,
+                    ParameterValueError::Invalid(reason)
+                    | ParameterValueError::ValidationFailed(reason) => {
+                        DeclarationError::InitialValueRejected(reason)
+                    }
+                    other => DeclarationError::InitialValueRejected(other.to_string()),
+                })?;
             *cell.value.write().unwrap() = Some(value);
         }
 
@@ -178,7 +185,7 @@ impl<T: ParameterVariant> ParameterCell<T> {
     /// The value goes through its ROS 2 form and back, like one from another node would. A value
     /// that does not survive that is refused here, instead of causing a problem when it is read.
     pub(super) fn set(self: &Arc<Self>, value: T) -> Result<(), ParameterValueError> {
-        let value = self.accept(value.into())?;
+        let value = self.accept(self.conversion.to_value(&value))?;
 
         let notify = Arc::clone(self).store(Some(value));
         notify();
@@ -204,7 +211,7 @@ impl<T: ParameterVariant> ParameterCell<T> {
     ///
     /// The converted value is the one that is kept, so reading the parameter cannot fail.
     fn accept(&self, stored: ParameterValue) -> Result<CheckedValue<T>, ParameterValueError> {
-        let typed = convert::<T>(stored.clone())?;
+        let typed = self.conversion.convert(stored.clone())?;
 
         if !self.options.ranges.in_range(&stored) {
             return Err(ParameterValueError::OutOfRange);
@@ -254,25 +261,6 @@ impl<T: ParameterVariant> ParameterCell<T> {
             }
         }
     }
-}
-
-/// Converts a value to the type of the parameter it is meant for.
-///
-/// ROS 2 has only nine parameter types, and a value from a parameter file or from another node
-/// arrives as one of them. That does not identify a Rust type. An integer may not fit a [`u16`]
-/// and a string may not name an enum variant, so the type's own conversion decides.
-///
-/// This is not a method of the cell, because a declaration converts the override and the prior
-/// value before there is one.
-pub(super) fn convert<T: ParameterVariant>(
-    value: ParameterValue,
-) -> Result<T, ParameterValueError> {
-    let kind = T::kind();
-    if kind != ParameterKind::Dynamic && kind != value.kind() {
-        return Err(ParameterValueError::TypeMismatch);
-    }
-
-    T::try_from(value).map_err(|err| ParameterValueError::Invalid(err.to_string()))
 }
 
 /// The current value of a parameter, or `None` for an optional one that is unset. It is shared
