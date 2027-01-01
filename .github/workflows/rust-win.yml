@@ -2,104 +2,197 @@ name: Rust Windows
 
 on:
   push:
+    branches: [main]
   pull_request:
+  # forks.yml calls this for every push to a fork.
+  workflow_call:
   schedule:
     # Run the CI at 02:22 UTC every Tuesday
     # We pick an arbitrary time outside of most of the world's work hours
     # to minimize the likelihood of running alongside a heavy workload.
     - cron: '22 2 * * 2'
+    # Refresh the caches of main every day. New ROS packages, the nightly ROS build for Windows
+    # (uploaded around noon UTC) and commits in the message repositories make them outdated.
+    - cron: '37 13 * * *'
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+  # Backtraces only need line numbers. Full debug info makes the build slower and larger.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
 
-# Cancel superseded runs, except on main.
+# Cancel superseded runs, except on main. The name is fixed, because github.workflow is the name of
+# the calling workflow in a fork, and the two workflows it calls would cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: windows-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
-    # ros2-rust/ros2_rust tests pull requests and main, forks test every push.
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     # NOTE(esteve): Pin to the VS 2022 image until the Windows ROS build tooling supports VS 18.
     runs-on: windows-2022
     timeout-minutes: 120
     env:
       COLCON_PYTHON_EXECUTABLE: C:\pixi_ws\.pixi\envs\default\python.exe
-      LIBCLANG_PATH: C:\pixi_ws\.pixi\envs\default\Library\bin
-      BINDGEN_EXTRA_CLANG_ARGS: -D_Check_return_=
+      RUSTUP_TOOLCHAIN: 1.85.0
+      SDK_URL: https://github.com/ros2/ros2/releases/download/release-rolling-nightlies/ros2-rolling-nightly-windows-amd64.zip
+      # The weekly run builds everything from scratch.
+      USE_CACHE: ${{ github.event.schedule != '22 2 * * 2' }}
+      # Pull requests can read the caches of main, but not those of each other. Only main saves
+      # the large cache of the Rust dependencies, to stay below the 10 GB that GitHub gives a
+      # repository. Forks save their own.
+      SAVE_CACHE: ${{ github.event.schedule == '37 13 * * *' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust')) }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Make new directories and copy ros2_rust repo
         run: |
-          mkdir C:\workspace\src
-          mkdir C:\pixi_ws
-          xcopy /E /I /Y $env:GITHUB_WORKSPACE C:\workspace\src\ros2_rust
+          # D: is faster than C: on the GitHub runners, but the SDK has C:\pixi_ws built in.
+          mkdir D:\workspace\src
+          mkdir D:\pixi_ws
+          New-Item -ItemType Junction -Path C:\pixi_ws -Target D:\pixi_ws
+          xcopy /E /I /Y /Q $env:GITHUB_WORKSPACE D:\workspace\src\ros2_rust
 
       - name: Get prebuilt ROS files and matching Pixi environment
         run: |
-          irm https://github.com/ros2/ros2/releases/download/release-rolling-nightlies/ros2-rolling-nightly-windows-amd64.zip -Outfile ros2-package-windows-AMD64.zip
-          Expand-Archive -Path ros2-package-windows-AMD64.zip -DestinationPath C:/pixi_ws/
+          # Invoke-RestMethod and Expand-Archive are much slower than curl and 7-Zip.
+          curl.exe -sSfL --retry 3 --etag-save sdk.etag -o ros2.zip $env:SDK_URL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          7z x ros2.zip -oC:\pixi_ws -bso0 -bsp0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Use the dependencies shipped with this SDK, including its Python ABI.
-          Copy-Item C:\pixi_ws\ros2-windows\pixi.toml C:\pixi_ws\pixi.toml
           Copy-Item C:\pixi_ws\ros2-windows\pixi.lock C:\pixi_ws\pixi.lock
+          # Leave out what rclrs does not use, that is more than 80% of the download. Rust and git
+          # come from the runner. Pixi keeps the locked versions of all the other packages.
+          $unused = 'assimp', 'bullet', 'clang-tools', 'cppcheck', 'freetype', 'git', 'graphviz', 'mypy',
+            'opencv', 'orocos-kdl', 'pydot', 'pygraphviz', 'pyqt-builder', 'pyqt6', 'pyqt6-sip',
+            'python-orocos-kdl', 'qt6-main', 'rust'
+          Get-Content C:\pixi_ws\ros2-windows\pixi.toml |
+            Where-Object { ($_ -split '=')[0].Trim() -notin $unused } |
+            Set-Content C:\pixi_ws\pixi.toml
 
       - name: Setup Pixi environment with ROS 2 toml file
         uses: prefix-dev/setup-pixi@v0.11.3
         with:
           manifest-path: C:/pixi_ws/pixi.toml
           activate-environment: true
+          # The lock file still contains the packages that were left out.
+          locked: false
+          # Installing the packages is about as fast as restoring a cache of the environment.
+          cache: false
 
-      - name: Install ros2_rust prerequisites 
-        # prerequisites and fixes for windows build ros2_rust:
-        #     * Libclang has to be added (from the ros2_rust instructions). Older builds of the
-        #       conda package only shipped a versioned libclang-13.dll, which bindgen does not
-        #       find, so it gets renamed. Newer builds ship libclang.dll themselves, in which
-        #       case there is nothing to rename.
-        #     * colcon-ros-cargo and colcon-cargo have to be added as PyPI packages
+      - name: Install Rust and the colcon plugins
         run: |
-          pixi add "rust==1.85.0" libclang --manifest-path C:\pixi_ws\pixi.toml
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pixi add --pypi "colcon-ros-cargo@git+https://github.com/colcon/colcon-ros-cargo.git" --manifest-path C:\pixi_ws\pixi.toml
+          # Paths added later take precedence, so this wins if the Pixi environment contains Rust.
+          "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          # `pixi add` would solve and install the whole environment again.
+          python -m pip install "git+https://github.com/colcon/colcon-cargo.git" "git+https://github.com/colcon/colcon-ros-cargo.git"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pixi add --pypi "colcon-cargo@git+https://github.com/colcon/colcon-cargo.git" --manifest-path C:\pixi_ws\pixi.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # With multiple environments, pixi add updates the lock without installing the added packages.
-          pixi install --locked -e default --manifest-path C:\pixi_ws\pixi.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $src = "C:\pixi_ws\.pixi\envs\default\Library\bin\libclang-13.dll"
-          $dst = "C:\pixi_ws\.pixi\envs\default\Library\bin\libclang.dll"
-          if ((Test-Path $src) -and -not (Test-Path $dst)) { Rename-Item -Path $src -NewName "libclang.dll" }
 
       # Load MSVC variables after the dependency environment is installed.
       - uses: ilammy/msvc-dev-cmd@v1.4.1
 
-      - name: Build the rust package
+      # GitHub puts the paths that are added last first in PATH.
+      - name: Use the MSVC linker
+        run: |
+          $bin = Join-Path $env:VCToolsInstallDir "bin\Hostx64\x64"
+          if (-not (Test-Path "$bin\link.exe")) { exit 1 }
+          $bin >> $env:GITHUB_PATH
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$bin\link.exe" >> $env:GITHUB_ENV
+
+      # Same keys as in ci.yml, the version of the SDK takes the place of the ROS packages.
+      - name: Compute the cache keys
+        id: keys
+        shell: bash
+        run: |
+          python .github/scripts/pin_repos.py ros2_rust_rolling.repos > pinned.repos
+          test -s sdk.etag
+          inputs=$(cat pinned.repos sdk.etag rclrs/package.xml; python -m pip freeze | grep colcon)
+          {
+            echo "messages=messages-1-windows-$(sha256sum <<< "$inputs" | cut -c 1-16)"
+            echo "cargo=cargo-1-windows-$RUSTUP_TOOLCHAIN-"
+            echo "week=$(date +%G-%V)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore the message packages
+        id: messages
+        if: env.USE_CACHE == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: D:\workspace\install
+          key: ${{ steps.keys.outputs.messages }}
+
+      - name: Restore the Rust dependencies
+        id: cargo
+        if: env.USE_CACHE == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            D:\workspace\build\rclrs
+          key: ${{ steps.keys.outputs.cargo }}${{ hashFiles('**/Cargo.toml') }}-${{ steps.keys.outputs.week }}
+          restore-keys: ${{ env.SAVE_CACHE != 'true' && steps.keys.outputs.cargo || '' }}
+
+      - name: Build the message packages
+        if: steps.messages.outputs.cache-hit != 'true'
         run: |
           call C:\pixi_ws\ros2-windows\setup.bat || exit /b 1
-          rem GitHub prepends GITHUB_PATH to each step; put the MSVC linker first.
-          set "PATH=%VCToolsInstallDir%bin\Hostx64\x64;%PATH%"
-          set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
-          if not exist "%CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER%" exit /b 1
-          python -c "import rclpy" || exit /b 1
-          vcs import C:/workspace/src --input C:/workspace/src/ros2_rust/ros2_rust_rolling.repos || exit /b 1
-          colcon build || exit /b 1
-        working-directory: C:/workspace
+          vcs import --shallow src --input %GITHUB_WORKSPACE%\pinned.repos || exit /b 1
+          colcon build --packages-up-to rclrs --packages-skip rclrs --cmake-args -DBUILD_TESTING=OFF || exit /b 1
+        working-directory: D:\workspace
         shell: cmd
 
+      # Save this before rclrs is built, so that the cache only contains the messages.
+      - name: Save the message packages
+        if: env.USE_CACHE == 'true' && steps.messages.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: D:\workspace\install
+          key: ${{ steps.keys.outputs.messages }}
+
+      - name: Build rclrs
+        run: |
+          call C:\pixi_ws\ros2-windows\setup.bat || exit /b 1
+          call install\local_setup.bat || exit /b 1
+          python -c "import rclpy" || exit /b 1
+          rem Fail if the Rust of the Pixi environment is used instead.
+          cargo --version | findstr /C:"cargo %RUSTUP_TOOLCHAIN% " || exit /b 1
+          rustc --version | findstr /C:"rustc %RUSTUP_TOOLCHAIN% " || exit /b 1
+          colcon build --packages-select rclrs || exit /b 1
+          rem The steps below reuse what colcon compiled for rclrs.
+          echo CARGO_TARGET_DIR=D:\workspace\build\rclrs>> %GITHUB_ENV%
+        working-directory: D:\workspace
+        shell: cmd
+
+      # This runs inside the colcon workspace, so that cargo uses the patches in its .cargo/config.toml.
       - name: Run cargo test
         run: |
           call C:\pixi_ws\ros2-windows\setup.bat || exit /b 1
-          call C:\workspace\install\local_setup.bat || exit /b 1
-          set "PATH=%VCToolsInstallDir%bin\Hostx64\x64;%PATH%"
-          set "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=%VCToolsInstallDir%bin\Hostx64\x64\link.exe"
-          if not exist "%CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER%" exit /b 1
-          rem Run from inside the colcon workspace, so that cargo uses the patches in its .cargo/config.toml.
-          cd /d C:\workspace\src\ros2_rust || exit /b 1
+          call D:\workspace\install\local_setup.bat || exit /b 1
+          rem If the patch does not apply, cargo silently falls back to crates.io.
+          cargo tree --workspace -i rosidl_runtime_rs --depth 0 | findstr /I /C:"D:\workspace\install" || exit /b 1
           rem Never use --all-features, it would turn on use_ros_shim.
           cargo test --workspace --features rclrs/serde || exit /b 1
         shell: cmd
-        working-directory: C:\workspace
+        working-directory: D:\workspace\src\ros2_rust
+
+      # Remove everything that depends on this repository or on the message packages.
+      - name: Clean the Rust dependencies before saving them
+        if: env.SAVE_CACHE == 'true' && steps.cargo.outputs.cache-hit != 'true'
+        run: cargo clean -p rclrs -p ros-env -p rosidl_runtime_rs
+        working-directory: D:\workspace\src\ros2_rust
+
+      - name: Save the Rust dependencies
+        if: env.SAVE_CACHE == 'true' && steps.cargo.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~\.cargo\registry\index
+            ~\.cargo\registry\cache
+            D:\workspace\build\rclrs
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
