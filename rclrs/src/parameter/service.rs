@@ -6,17 +6,11 @@ use std::{
 use ros_env::rcl_interfaces::{msg::rmw::*, srv::rmw::*};
 use rosidl_runtime_rs::Sequence;
 
-use super::{OnChangeCallback, ParameterMap};
+use super::{Notify, ParameterMap, ParameterValueError, WriteError};
 use crate::{
     parameter::{ParameterKind, ParameterStorage},
     IntoPrimitiveOptions, Node, QoSProfile, RclrsError, Service,
 };
-
-/// A pending on_change callback to be invoked outside the map lock.
-struct PendingOnChange {
-    callback: OnChangeCallback,
-    value: Option<crate::ParameterValue>,
-}
 
 // The variables only exist to keep a strong reference to the services and are technically unused.
 // What is used is the Weak that is stored in the node, and is upgraded when spinning.
@@ -53,14 +47,14 @@ fn describe_parameters(
             let mut descriptor = match storage {
                 ParameterStorage::Declared(storage) => {
                     let (integer_range, floating_point_range) =
-                        storage.options.ranges.to_descriptor_ranges();
+                        storage.options().ranges.to_descriptor_ranges();
                     ParameterDescriptor {
                         name: name.into(),
                         type_: Default::default(),
-                        description: storage.options.description.clone().into(),
-                        additional_constraints: storage.options.constraints.clone().into(),
-                        dynamic_typing: matches!(storage.kind, ParameterKind::Dynamic),
-                        read_only: storage.read_only,
+                        description: storage.options().description.clone().into(),
+                        additional_constraints: storage.options().constraints.clone().into(),
+                        dynamic_typing: matches!(storage.kind(), ParameterKind::Dynamic),
+                        read_only: storage.is_read_only(),
                         floating_point_range,
                         integer_range,
                     }
@@ -168,82 +162,108 @@ fn list_parameters(req: ListParameters_Request, map: &ParameterMap) -> ListParam
     }
 }
 
-fn set_parameters(
-    req: SetParameters_Request,
-    map: &mut ParameterMap,
-) -> (SetParameters_Response, Vec<PendingOnChange>) {
-    let mut pending = Vec::new();
-    let results = req
-        .parameters
-        .into_iter()
-        .map(|param| {
-            let Ok(name) = param.name.to_cstr().to_str() else {
-                return SetParametersResult {
-                    successful: false,
-                    reason: "Failed parsing into UTF-8".into(),
-                };
-            };
-            match map.validate_parameter_setting(name, param.value) {
-                Ok(value) => {
-                    if let Some(cb) = map.store_parameter(name.into(), value.clone()) {
-                        pending.push(PendingOnChange {
-                            callback: cb,
-                            value: Some(value),
-                        });
-                    }
-                    SetParametersResult {
-                        successful: true,
-                        reason: Default::default(),
-                    }
-                }
-                Err(e) => SetParametersResult {
-                    successful: false,
-                    reason: e.into(),
-                },
-            }
-        })
-        .collect();
-    (SetParameters_Response { results }, pending)
+/// Sets one parameter of a `set_parameters` request, which can hold several, and returns the
+/// notification to run once all of them are handled.
+pub(super) fn set_parameter(
+    map: &Mutex<ParameterMap>,
+    name: Arc<str>,
+    value: ParameterValue,
+) -> Result<Notify, String> {
+    let value = value.try_into().map_err(|_| INVALID_TYPE)?;
+
+    ParameterMap::write(map, name, value).map_err(describe)
 }
 
-fn set_parameters_atomically(
-    req: SetParametersAtomically_Request,
-    map: &mut ParameterMap,
-) -> (SetParametersAtomically_Response, Vec<PendingOnChange>) {
+/// Answers the `set_parameters` service, which `ros2 param set` calls. Each parameter in the request
+/// succeeds or fails on its own, and has its own result in the response.
+fn set_parameters(req: SetParameters_Request, map: &Mutex<ParameterMap>) -> SetParameters_Response {
+    let mut notifications = Vec::new();
     let results = req
         .parameters
         .into_iter()
         .map(|param| {
-            let Ok(name) = param.name.to_cstr().to_str() else {
-                return Err("Failed parsing into UTF-8".into());
-            };
-            let value = map.validate_parameter_setting(name, param.value)?;
-            Ok((name.into(), value))
+            let name = utf8_name(&param.name)?;
+            notifications.push(set_parameter(map, name, param.value)?);
+
+            Ok(())
         })
-        .collect::<Result<Vec<_>, _>>();
-    // Check if there was any error and update parameters accordingly
-    let mut pending = Vec::new();
-    let result = match results {
-        Ok(results) => {
-            for (name, value) in results.into_iter() {
-                if let Some(cb) = map.store_parameter(name, value.clone()) {
-                    pending.push(PendingOnChange {
-                        callback: cb,
-                        value: Some(value),
-                    });
-                }
-            }
-            SetParametersResult {
-                successful: true,
-                reason: Default::default(),
-            }
+        .map(to_result)
+        .collect();
+
+    // Only now, so that a callback finds all the values of the request in place
+    for notify in notifications {
+        notify();
+    }
+
+    SetParameters_Response { results }
+}
+
+/// Answers the `set_parameters_atomically` service. Either all parameters in the request are set or
+/// none of them, so there is one result for the whole request.
+fn set_parameters_atomically(
+    req: SetParametersAtomically_Request,
+    map: &Mutex<ParameterMap>,
+) -> SetParametersAtomically_Response {
+    let written = req
+        .parameters
+        .into_iter()
+        .map(|param| {
+            let name = utf8_name(&param.name)?;
+            let value = param.value.try_into().map_err(|_| INVALID_TYPE)?;
+
+            Ok((name, value))
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .and_then(|values| ParameterMap::write_all(map, values).map_err(describe));
+
+    let result = to_result(written.map(|notifications| {
+        for notify in notifications {
+            notify();
         }
-        Err(reason) => SetParametersResult {
-            successful: false,
-            reason,
-        },
-    };
-    (SetParametersAtomically_Response { result }, pending)
+    }));
+
+    SetParametersAtomically_Response { result }
+}
+
+/// The reason for refusing a message whose type is not one of the nine that ROS 2 has.
+const INVALID_TYPE: &str = "Invalid parameter type";
+
+/// The name of a parameter from a request. ROS 2 does not check that a string in a message is UTF-8,
+/// but a Rust string has to be.
+fn utf8_name(name: &rosidl_runtime_rs::String) -> Result<Arc<str>, String> {
+    let name = name.to_cstr().to_str();
+
+    name.map(Arc::from)
+        .map_err(|_| "Failed parsing into UTF-8".into())
+}
+
+/// The reason a write was refused. It is sent back in the `SetParametersResult` message, and
+/// `ros2 param set` shows it to the user.
+fn describe(err: WriteError) -> String {
+    match err {
+        WriteError::NotDeclared => {
+            "Parameter was not declared and undeclared parameters are not allowed".into()
+        }
+        WriteError::Value(ParameterValueError::TypeMismatch) => {
+            "Parameter set to different type and dynamic typing is disabled".into()
+        }
+        WriteError::Value(ParameterValueError::Invalid(reason)) => {
+            format!("Parameter value is not valid for this parameter's type: {reason}")
+        }
+        WriteError::Value(ParameterValueError::OutOfRange) => {
+            "Parameter value is out of range".into()
+        }
+        WriteError::Value(ParameterValueError::ReadOnly) => "Parameter is read only".into(),
+        WriteError::Value(ParameterValueError::ValidationFailed(reason)) => reason,
+    }
+}
+
+/// The outcome of a write in the form that ROS 2 sends back. The reason is empty after a success.
+fn to_result(result: Result<(), String>) -> SetParametersResult {
+    SetParametersResult {
+        successful: result.is_ok(),
+        reason: result.err().unwrap_or_default().into(),
+    }
 }
 
 impl ParameterService {
@@ -289,31 +309,13 @@ impl ParameterService {
         let map = parameter_map.clone();
         let set_parameters_service = node.create_service(
             (fqn.clone() + "/set_parameters").qos(QoSProfile::parameter_services_default()),
-            move |req: SetParameters_Request| {
-                let (response, pending) = {
-                    let mut map = map.lock().unwrap();
-                    set_parameters(req, &mut map)
-                };
-                // Invoke on_change callbacks outside the map lock
-                for p in pending {
-                    (p.callback)(p.value.as_ref());
-                }
-                response
-            },
+            move |req: SetParameters_Request| set_parameters(req, &map),
         )?;
         let set_parameters_atomically_service = node.create_service(
             (fqn.clone() + "/set_parameters_atomically")
                 .qos(QoSProfile::parameter_services_default()),
             move |req: SetParametersAtomically_Request| {
-                let (response, pending) = {
-                    let mut map = parameter_map.lock().unwrap();
-                    set_parameters_atomically(req, &mut map)
-                };
-                // Invoke on_change callbacks outside the map lock
-                for p in pending {
-                    (p.callback)(p.value.as_ref());
-                }
-                response
+                set_parameters_atomically(req, &parameter_map)
             },
         )?;
         Ok(Self {
