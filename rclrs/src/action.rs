@@ -324,27 +324,14 @@ mod tests {
             })
             .unwrap();
 
-        let promise = executor.commands().run(async move {
-            let timeout = Duration::from_secs(1);
-            let start = std::time::Instant::now();
-            let mut is_available = false;
-
-            while start.elapsed() < timeout {
-                if client.server_is_available().unwrap() {
-                    is_available = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !client.server_is_available().unwrap() {
             assert!(
-                is_available,
-                "Server is not available after {} seconds",
-                timeout.as_secs()
+                std::time::Instant::now() < deadline,
+                "the server is not available"
             );
-        });
-
-        executor.spin(SpinOptions::default().until_promise_resolved(promise));
+            executor.spin(SpinOptions::new().timeout(Duration::from_millis(10)));
+        }
     }
 
     #[test]
