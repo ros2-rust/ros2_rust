@@ -133,15 +133,46 @@ fn test_rejects_sequences_of_things_ros_has_no_array_type_for() {
 }
 
 #[test]
-fn test_rejects_maps() {
+fn test_rejects_a_map_of_plain_values() {
     rejected_with(
         "struct C { extra: HashMap<String, String> }",
-        &["no map parameter type"],
+        &["no map parameter type", "#[derive(ParameterSet)]"],
     );
     rejected_with(
         "struct C { extra: Option<HashMap<String, String>> }",
         &["no map parameter type"],
     );
+    rejected_with(
+        "struct C { extra: BTreeMap<String, Vec<SensorConfig>> }",
+        &["no map parameter type"],
+    );
+    rejected_with(
+        "struct C { extra: BTreeMap<String, Option<SensorConfig>> }",
+        &["no map parameter type"],
+    );
+}
+
+#[test]
+fn test_rejects_a_map_of_sets_in_the_wrong_place() {
+    rejected_with(
+        "struct C { sensors: HashMap<i64, SensorConfig> }",
+        &["have to be `String`"],
+    );
+    rejected_with(
+        "struct C { sensors: Option<HashMap<String, SensorConfig>> }",
+        &["Remove the `Option`"],
+    );
+    rejected_with(
+        "enum C { Sensors(HashMap<String, SensorConfig>), Disabled }",
+        &["variant with a named field"],
+    );
+}
+
+/// The macro only knows the text of a type, so it has to accept what may be an alias.
+#[test]
+fn test_accepts_a_map_of_sets() {
+    accepted("struct C { sensors: BTreeMap<String, SensorConfig> }");
+    accepted("struct C { sensors: std::collections::HashMap<Name, SensorConfig, Hasher> }");
 }
 
 #[test]
