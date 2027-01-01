@@ -564,6 +564,9 @@ mod tests {
         time::Duration,
     };
 
+    #[cfg(not(ros_distro = "humble"))]
+    use std::time::Instant;
+
     #[test]
     fn traits() {
         use crate::test_helpers::*;
@@ -965,6 +968,143 @@ mod tests {
             executable.execute(ReadyKind::Basic, &mut ()).unwrap();
         }
         assert!(executed.load(Ordering::Acquire));
+    }
+
+    /// A wait set holding `timer` and a guard condition, which another thread can
+    /// trigger to end a wait. The timer stays in the wait set while its lifecycle
+    /// is kept.
+    fn wait_set_with_timer(
+        context: &Context,
+        timer: &Arc<TimerState<Node>>,
+    ) -> (WaitSet, Arc<GuardCondition>, WaitableLifecycle) {
+        let (timer_waitable, timer_lifecycle) = Waitable::new(
+            Box::new(TimerExecutable {
+                timer: Arc::downgrade(timer),
+                handle: Arc::clone(&timer.handle),
+            }),
+            None,
+        );
+        let (guard_condition, guard_waitable) = GuardCondition::new(&context.handle, None);
+        let mut wait_set = WaitSet::new(context).unwrap();
+        wait_set.add([timer_waitable, guard_waitable]).unwrap();
+        (wait_set, guard_condition, timer_lifecycle)
+    }
+
+    fn steady_timer(executor: &Executor, period: Duration) -> Arc<TimerState<Node>> {
+        TimerState::<Node>::create(
+            period,
+            Clock::steady(),
+            (|| {}).into_node_timer_repeating_callback(),
+            executor.commands().async_worker_commands(),
+            &executor.commands().context().handle,
+            None,
+        )
+        .unwrap()
+    }
+
+    // Not on Humble: there rcl_wait reports no timeout when it wakes up for a timer that
+    // is not ready. It returns OK with nothing ready, so WaitSet::wait returns early.
+    #[cfg(not(ros_distro = "humble"))]
+    #[test]
+    fn wait_without_timeout_waits_again_when_a_canceled_timer_wakes_it() {
+        // rcl_wait sleeps until the timer is due, 1 s after it was created. The
+        // timer is canceled 300 ms into that sleep, so rcl_wait wakes up at 1 s,
+        // finds the timer not ready and reports a timeout, although no timeout
+        // was asked for. The wait must go on until the guard condition at 1.5 s.
+        let context = Context::default();
+        let executor = context.create_basic_executor();
+        let timer = steady_timer(&executor, Duration::from_secs(1));
+        let (mut wait_set, guard_condition, _lifecycle) = wait_set_with_timer(&context, &timer);
+
+        let start = Instant::now();
+        let canceler = {
+            let timer = Arc::clone(&timer);
+            let guard_condition = Arc::clone(&guard_condition);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                timer.cancel().unwrap();
+                thread::sleep(Duration::from_millis(1200));
+                guard_condition.trigger().unwrap();
+            })
+        };
+
+        let result = wait_set.wait(None, |_, _| Ok(()));
+        let elapsed = start.elapsed();
+        canceler.join().unwrap();
+
+        assert!(
+            result.is_ok(),
+            "the wait ended after {elapsed:?} with {result:?}"
+        );
+        assert!(elapsed >= Duration::from_millis(1500), "{elapsed:?}");
+        // The cancel landed while rcl_wait was waiting: it was woken up once
+        // without anything ready, and waited again.
+        assert_eq!(wait_set.rcl_wait_calls(), 2);
+    }
+
+    // Not on Humble: there rcl_wait reports no timeout when it wakes up for a timer that
+    // is not ready. It returns OK with nothing ready, so WaitSet::wait returns early.
+    #[cfg(not(ros_distro = "humble"))]
+    #[test]
+    fn wait_with_timeout_does_not_end_early_when_a_canceled_timer_wakes_it() {
+        // A 1 s wait, with a 200 ms timer canceled 50 ms in: rcl_wait wakes up
+        // at 200 ms with a timeout. The timeout must come at 1 s, not at 200 ms.
+        let context = Context::default();
+        let executor = context.create_basic_executor();
+        let timer = steady_timer(&executor, Duration::from_millis(200));
+        let (mut wait_set, _guard_condition, _lifecycle) = wait_set_with_timer(&context, &timer);
+
+        let start = Instant::now();
+        let canceler = {
+            let timer = Arc::clone(&timer);
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(50));
+                timer.cancel().unwrap();
+            })
+        };
+
+        let result = wait_set.wait(Some(Duration::from_secs(1)), |_, _| Ok(()));
+        let elapsed = start.elapsed();
+        canceler.join().unwrap();
+
+        assert!(
+            matches!(
+                result,
+                Err(RclrsError::RclError {
+                    code: RclReturnCode::Timeout,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        assert!(
+            elapsed >= Duration::from_secs(1),
+            "timed out after {elapsed:?}"
+        );
+        assert_eq!(wait_set.rcl_wait_calls(), 2);
+    }
+
+    #[test]
+    fn a_short_timer_never_times_out_a_wait_without_timeout() {
+        // rcl_wait sleeps until the timer is due, measured on the timer's clock
+        // (steady here), but the middleware may measure the sleep on another clock
+        // (Cyclone DDS: the system clock) and wake up a moment before the timer is
+        // ready. That too must not end a wait without a timeout. 2000 ticks.
+        let context = Context::default();
+        let executor = context.create_basic_executor();
+        let timer = steady_timer(&executor, Duration::from_millis(1));
+        let (mut wait_set, _guard_condition, _lifecycle) = wait_set_with_timer(&context, &timer);
+        let mut ticks = 0;
+        while ticks < 2000 {
+            let result = wait_set.wait(None, |ready, primitive| {
+                // SAFETY: Node timers and guard conditions expect a payload of ().
+                unsafe { primitive.execute(ready, &mut ()) }
+            });
+            assert!(result.is_ok(), "tick {ticks}: {result:?}");
+            ticks += 1;
+        }
+        // Each wait ended with the timer ready, however often rcl_wait woke early.
+        assert!(wait_set.rcl_wait_calls() >= 2000);
     }
 
     fn create_timer_callback_for_testing(

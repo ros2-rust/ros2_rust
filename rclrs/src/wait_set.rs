@@ -1,4 +1,9 @@
-use std::{collections::HashMap, sync::Arc, time::Duration, vec::Vec};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+    vec::Vec,
+};
 
 use crate::{
     error::{to_rclrs_result, RclReturnCode, RclrsError, ToResult},
@@ -23,6 +28,10 @@ pub use wait_set_runner::*;
 pub struct WaitSet {
     primitives: HashMap<RclPrimitiveKind, Vec<Waitable>>,
     handle: WaitSetHandle,
+    /// How many times rcl_wait was called, so tests can tell when a wait was
+    /// woken up too early and waited again.
+    #[cfg(test)]
+    rcl_wait_calls: usize,
 }
 
 // SAFETY: While the rcl_wait_set_t does have some interior mutability (because it has
@@ -45,6 +54,8 @@ impl WaitSet {
         let mut wait_set = Self {
             primitives: HashMap::new(),
             handle,
+            #[cfg(test)]
+            rcl_wait_calls: 0,
         };
         wait_set.register_rcl_primitives()?;
         Ok(wait_set)
@@ -90,9 +101,22 @@ impl WaitSet {
     ///
     /// This function does not change the entities registered in the wait set.
     ///
+    /// `rcl_wait` can wake up and report a timeout before this timeout has passed,
+    /// or when no timeout was given: it sleeps until the earliest timer in the
+    /// wait set is due, and that timer may not be ready after all (it was canceled
+    /// or reset during the wait, its clock was set back, or the middleware woke up
+    /// a moment early by its own clock). This function then waits again for the
+    /// time that is left, measured on the steady clock, so it returns a timeout
+    /// only once the timeout given here has passed, and never when none was given.
+    ///
+    /// On Humble, `rcl_wait` reports success instead of a timeout in that case, so
+    /// this function can return `Ok` early without having called `f`.
+    ///
     /// # Errors
     ///
     /// - Passing a wait set with no wait-able items in it will return an error.
+    /// - If the timeout has passed and nothing is ready, [`RclReturnCode::Timeout`]
+    ///   is returned.
     /// - The timeout must not be so large so as to overflow an `i64` with its nanosecond
     ///   representation, or an error will occur.
     ///
@@ -104,34 +128,75 @@ impl WaitSet {
         timeout: Option<Duration>,
         mut f: impl FnMut(ReadyKind, &mut dyn RclPrimitive) -> Result<(), RclrsError>,
     ) -> Result<(), RclrsError> {
-        let timeout_ns = match timeout.map(|d| d.as_nanos()) {
-            None => -1,
-            Some(ns) if ns <= i64::MAX as u128 => ns as i64,
-            _ => {
-                return Err(RclrsError::RclError {
-                    code: RclReturnCode::InvalidArgument,
-                    msg: None,
-                })
-            }
-        };
+        if timeout.is_some_and(|d| d.as_nanos() > i64::MAX as u128) {
+            return Err(RclrsError::RclError {
+                code: RclReturnCode::InvalidArgument,
+                msg: None,
+            });
+        }
+        // The deadline is kept on the steady clock, whatever clocks the timers in
+        // the wait set use. A deadline too far away to represent is no deadline.
+        let deadline = timeout.and_then(|d| Instant::now().checked_add(d));
 
-        // SAFETY: The comments in rcl mention "This function cannot operate on the same wait set
-        // in multiple threads, and the wait sets may not share content."
-        // * The we have exclusive access to rcl_wait_set because this is a
-        //   mutable borrow of WaitSet, which houses rcl_wait_set.
-        // * We guarantee that the wait sets do not share content by funneling
-        //   the waitable of each primitive to one (and only one) WaitSet when
-        //   the primitive gets constructed. The waitables are never allowed to
-        //   move between wait sets.
-        let r = match unsafe { rcl_wait(&mut self.handle.rcl_wait_set, timeout_ns) }.ok() {
-            Ok(_) => Ok(()),
-            Err(error) => match error {
-                RclrsError::RclError { code, msg } => match code {
-                    RclReturnCode::WaitSetEmpty => Ok(()),
-                    _ => Err(RclrsError::RclError { code, msg }),
+        let r = loop {
+            let timeout_ns = match deadline {
+                None => -1,
+                // Fits in an i64: it is no more than the timeout checked above.
+                Some(deadline) => deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_nanos() as i64,
+            };
+
+            #[cfg(test)]
+            {
+                self.rcl_wait_calls += 1;
+            }
+
+            // SAFETY: The comments in rcl mention "This function cannot operate on the same wait set
+            // in multiple threads, and the wait sets may not share content."
+            // * The we have exclusive access to rcl_wait_set because this is a
+            //   mutable borrow of WaitSet, which houses rcl_wait_set.
+            // * We guarantee that the wait sets do not share content by funneling
+            //   the waitable of each primitive to one (and only one) WaitSet when
+            //   the primitive gets constructed. The waitables are never allowed to
+            //   move between wait sets.
+            let r = match unsafe { rcl_wait(&mut self.handle.rcl_wait_set, timeout_ns) }.ok() {
+                Ok(_) => Ok(()),
+                Err(error) => match error {
+                    RclrsError::RclError { code, msg } => match code {
+                        RclReturnCode::WaitSetEmpty => Ok(()),
+                        _ => Err(RclrsError::RclError { code, msg }),
+                    },
+                    _ => Err(error),
                 },
-                _ => Err(error),
-            },
+            };
+
+            // rcl_wait sleeps until the earliest timer in the wait set is due, and
+            // reports a timeout when it wakes up and finds no timer ready. That
+            // happens before the deadline given here, or with no deadline at all,
+            // when the timer is not ready after all: it was canceled or reset during
+            // the wait, its clock was set back, or the middleware measured the wait
+            // on another clock than the timer's and woke a moment early. Nothing is
+            // ready then, so wait again for the time that is left.
+            let early = deadline.is_none_or(|deadline| Instant::now() < deadline);
+            let timed_out = matches!(
+                r,
+                Err(RclrsError::RclError {
+                    code: RclReturnCode::Timeout,
+                    ..
+                })
+            );
+            if early && timed_out {
+                // rcl_wait set every primitive that was not ready to null, which here
+                // is all of them, so put them back before waiting again.
+                self.rcl_clear();
+                if let Err(err) = self.register_rcl_primitives() {
+                    break Err(err);
+                }
+                continue;
+            }
+
+            break r;
         };
 
         // Remove any waitables that are no longer being used
@@ -173,6 +238,12 @@ impl WaitSet {
         }
 
         r
+    }
+
+    /// How many times this wait set has called `rcl_wait`.
+    #[cfg(test)]
+    pub(crate) fn rcl_wait_calls(&self) -> usize {
+        self.rcl_wait_calls
     }
 
     /// Get a count of the different kinds of entities in the wait set.
