@@ -62,6 +62,8 @@ pub enum QoSReliabilityPolicy {
     /// Send messages but do not guarantee delivery.
     BestEffort = 2,
     /// Use the highest level of service among the majority of endpoints currently available.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     BestAvailable = 4,
 }
@@ -92,6 +94,8 @@ pub enum QoSDurabilityPolicy {
     /// Do not retain/request old messages.
     Volatile = 2,
     /// Use the highest level of service among the majority of endpoints currently available.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     BestAvailable = 4,
 }
@@ -120,6 +124,8 @@ pub enum QoSLivelinessPolicy {
     /// will mark the topic as being alive.
     ManualByTopic = 3,
     /// Use the highest level of service among the majority of endpoints currently available.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     BestAvailable = 5,
 }
@@ -357,6 +363,8 @@ impl QoSProfile {
     /// > with newly discovered endpoints. Therefore, this profile should be used
     /// > with care since non-deterministic behavior can occur due to races with
     /// > discovery.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     pub fn best_available() -> Self {
         QOS_PROFILE_BEST_AVAILABLE
@@ -674,6 +682,8 @@ pub const QOS_PROFILE_SYSTEM_DEFAULT: QoSProfile = QoSProfile {
 };
 
 /// Equivalent to `rmw_qos_profile_best_available` from the [`rmw` package][1].
+///
+/// Not available on ROS 2 Humble.
 ///
 /// [1]: https://github.com/ros2/rmw/blob/master/rmw/include/rmw/qos_profiles.h
 #[cfg(not(ros_distro = "humble"))]

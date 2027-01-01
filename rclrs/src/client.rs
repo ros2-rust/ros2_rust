@@ -380,7 +380,8 @@ where
     ///     - Off: Disabled
     ///     - Metadata: Only metadata without any user data contents
     ///     - Contents: User data contents with metadata
-    // The API for service introspection was added in Jazzy.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     pub fn configure_introspection(
         &self,

@@ -33,12 +33,19 @@ jobs:
     - name: Check formatting
       run: cargo +nightly fmt --all --check
 
-  # Without ROS, the way docs.rs and release-plz build the crate.
+  # Without ROS, the way docs.rs and release-plz build the crate. They use Lyrical. Humble is
+  # checked as well, because it has the most APIs left out.
   shim:
     if: github.event_name != 'push' || github.ref == 'refs/heads/main' || github.repository_owner != 'ros2-rust'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ros_distribution:
+          - humble
+          - lyrical
     env:
-      RUSTFLAGS: --cfg ros_distro="humble"
+      RUSTFLAGS: --cfg ros_distro="${{ matrix.ros_distribution }}"
     steps:
     - uses: actions/checkout@v7
     - uses: dtolnay/rust-toolchain@stable

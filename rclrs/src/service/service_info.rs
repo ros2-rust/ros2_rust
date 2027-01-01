@@ -50,6 +50,8 @@ pub struct RequestId {
     pub writer_guid: [i8; 16usize],
 
     /// A globally unique identifier for the writer of the request.
+    ///
+    /// On ROS 2 Humble the type is `[i8; 16]`.
     #[cfg(not(ros_distro = "humble"))]
     pub writer_guid: [u8; 16usize],
 

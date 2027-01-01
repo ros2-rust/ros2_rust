@@ -171,6 +171,8 @@ pub trait IntoNodeOptions<'a>: Sized {
     /// When enabled, the node exposes `~/get_logger_levels` and
     /// `~/set_logger_levels` services that allow external nodes to query and
     /// change logger severity levels at runtime. Disabled by default.
+    ///
+    /// Not available on ROS 2 Humble.
     #[cfg(not(ros_distro = "humble"))]
     fn enable_logger_service(self, enable: bool) -> NodeOptions<'a> {
         let mut options = self.into_node_options();
@@ -204,7 +206,7 @@ pub trait IntoNodeOptions<'a>: Sized {
 /// - `arguments: []`
 /// - `enable_rosout: true`
 /// - `start_parameter_services: true`
-/// - `enable_logger_service: false`
+/// - `enable_logger_service: false` (not available on ROS 2 Humble)
 /// - `clock_type: ClockType::RosTime`
 /// - `clock_qos: QOS_PROFILE_CLOCK`
 ///
