@@ -93,6 +93,11 @@ jobs:
     continue-on-error: ${{ matrix.ros_distribution == 'rolling' }}
     container:
       image: ${{ matrix.docker_image }}
+      # The runner VM saves the core dump of every crash here, also for processes in a container.
+      volumes:
+        - /var/lib/systemd/coredump:/coredumps:ro
+      # systemd-coredump saves nothing for a process with a core size limit of 0.
+      options: --ulimit core=-1
     steps:
     - uses: actions/checkout@v7
 
@@ -180,10 +185,32 @@ jobs:
         cargo +"$CLIPPY_TOOLCHAIN" clippy --workspace --no-deps --all-targets --features rclrs/serde -- -D warnings
 
     - name: Run cargo test
+      id: test
       run: |
+        # Keep the doctest executables, a core dump can not be read without them. This can not be
+        # in `env`, because github.workspace is a path on the host and not in the container.
+        export RUSTDOC="$GITHUB_WORKSPACE/.github/scripts/rustdoc-keep-doctests.sh"
+        export DOCTEST_DIR=/tmp/doctests
         . ${{ steps.build.outputs.ros-workspace-directory-name }}/install/setup.sh
         cd "$RCLRS_PATH"
         cargo test --workspace --features rclrs/serde
+
+    - name: Report core dumps
+      id: core_dumps
+      if: failure() && steps.test.outcome == 'failure'
+      run: .github/scripts/report-core-dumps.sh /coredumps /tmp/core-dumps
+
+    # Open a core dump from the artifact with: bash open.sh <directory of the core dump>
+    - name: Upload core dumps
+      if: failure() && steps.core_dumps.outcome != 'skipped'
+      uses: actions/upload-artifact@v7
+      with:
+        name: core-dumps-${{ matrix.ros_distribution }}-${{ matrix.rust_toolchain }}
+        path: /tmp/core-dumps
+        if-no-files-found: ignore
+        # The debug symbols are in a directory called .build-id.
+        include-hidden-files: true
+        retention-days: 14
 
     - name: Rustdoc check
       env:
