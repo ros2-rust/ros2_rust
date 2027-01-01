@@ -3,6 +3,7 @@ mod conversion;
 mod override_map;
 mod range;
 mod service;
+mod std_types;
 mod value;
 
 use cell::*;
@@ -229,7 +230,7 @@ impl<T: ParameterVariant> ParameterBuilder<'_, T> {
     /// # use rclrs::*;
     /// # let node = Context::default().create_basic_executor().create_node("range")?;
     /// let gain = node.declare_parameter("gain").default(0.5).range(0.0..=1.0).mandatory()?;
-    /// let port = node.declare_parameter("port").default(8080).range(1024..).mandatory()?;
+    /// let port = node.declare_parameter::<u16>("port").default(8080).range(1024..).mandatory()?;
     ///
     /// // A Rust range has no step, so that is added to the converted range
     /// let angle = node

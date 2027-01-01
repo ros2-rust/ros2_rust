@@ -1396,6 +1396,10 @@ impl NodeState {
     /// [`MandatoryParameter`](crate::parameter::MandatoryParameter), or
     /// [`ReadOnly`](crate::parameter::ReadOnlyParameter).
     ///
+    /// The Rust type of the parameter decides which values it accepts. Write it out for a number,
+    /// as in `declare_parameter::<i64>("count")`. Otherwise Rust picks `i32` for an integer, and
+    /// the parameter refuses larger values.
+    ///
     /// # Example
     /// ```
     /// # use rclrs::*;
@@ -1407,7 +1411,7 @@ impl NodeState {
     ///     upper: Some(100),
     ///     step: Some(2),
     /// };
-    /// let param = node.declare_parameter("int_param")
+    /// let param = node.declare_parameter::<i64>("int_param")
     ///                 .default(10)
     ///                 .range(range)
     ///                 .mandatory()

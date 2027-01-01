@@ -136,6 +136,16 @@ impl From<Arc<[Arc<str>]>> for ParameterValue {
 }
 
 /// A trait that describes a value that can be converted into a parameter.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a ROS 2 parameter",
+    label = "not a parameter type",
+    note = "a parameter can be a `bool`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `f32`, \
+            `f64`, `String` or `PathBuf`, or a `Vec` of one of these",
+    note = "`u64`, `usize`, `i128` and `u128` are missing because ROS 2 stores an integer as an \
+            `i64`, which cannot hold their largest values",
+    note = "for any other type, use `declare_parameter_with` with a `ParameterConversion`, or \
+            implement `ParameterVariant` if the type is your own"
+)]
 pub trait ParameterVariant:
     Into<ParameterValue>
     + TryFrom<ParameterValue, Error: std::fmt::Display>
